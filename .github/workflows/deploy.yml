@@ -56,32 +56,20 @@ jobs:
             cd /var/www/sunbet_backend
 
             echo "📦 Installing dependencies..."
-            npm install --production
+            npm install --omit=dev
 
-            echo "🚀 Running npm start..."
-            # Angalia kama app inaendeshwa na PM2
-            if pm2 list | grep -q sunbet_backend
-            then
-              echo "🔄 Restarting app via PM2..."
-              pm2 restart sunbet_backend
-            else
-              echo "▶️ Starting app via npm start..."
-              # Hapa tunatumia npm start kuanzisha app
-              # Kumbuka: Hii itaenda background peke yake
-              npm start &
-              
-              # Tunaongeza muda kidogo kuruhusu app kuanza
-              sleep 5
-              
-              # Kisha tumiangalie kwa PM2
-              echo "🔄 Registering with PM2..."
-              pm2 start npm --name "sunbet_backend" -- start
-            fi
-            
+            # Zima instance yoyote ya zamani kabla ya kuanzisha mpya
+            pm2 delete sunbet_backend > /dev/null 2>&1 || true
+
+            echo "🚀 Starting app via PM2..."
+            # PM2 inaendesha app detached, hivyo SSH session inamalizika mara moja.
+            pm2 start server.js --name sunbet_backend --update-env
+
             # Save PM2 configuration
             pm2 save
-            pm2 startup systemd -u $USER --hp /home/$USER
+            # `pm2 startup` ina print command ya ku-run kwa sudo; hatuitaji i-crash deploy
+            pm2 startup systemd -u "$USER" --hp "/home/$USER" > /dev/null 2>&1 || true
 
-            echo "✅ Deployment complete! App inaendeshwa kwenye port 3000 (default)"
+            echo "✅ Deployment complete! Backend inaendeshwa kwenye port 5000"
             echo "📊 Angalia status: pm2 status"
             echo "📜 Angalia logs: pm2 logs sunbet_backend"
