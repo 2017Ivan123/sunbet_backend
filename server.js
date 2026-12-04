@@ -58,7 +58,6 @@ const allowedOrigins = [
     'http://127.0.0.1:5174',
     'http://169.58.22.120',
     'http://77.216.150.186',
-    'http://77.216.150.186',
     'https://77.216.150.186',
     'https://sunbeting.com',
     'https://www.sunbeting.com',
