@@ -59,8 +59,8 @@ const allowedOrigins = [
     'http://169.58.22.120',
     'http://77.216.150.186',
     'https://77.216.150.186',
-    'https://sunbeting.com',
-    'https://www.sunbeting.com',
+    'https://sunbett.com', 
+    'https://www.sunbett.com',
     process.env.FRONTEND_URL
 ].filter(Boolean);
 
