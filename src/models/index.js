@@ -81,11 +81,14 @@ Object.keys(models).forEach(modelName => {
 
 const initModels = async () => {
   try {
-    await sequelize.sync({
-      alter: true 
-      // force: true 
-    });
-  
+    // TUNATUMIA `sync()` BILA `alter: true`.
+    // `alter: true` inajaribu kuongeza indexes kila app inapofunguka; MySQL
+    // InnoDB inaruhusu keys 64 kwa table, hivyo baada ya restart kadhaa
+    // inaleta: "Too many keys specified; max 64 keys allowed" na app
+    // inashindwa kuanza kabisa. Production schema inabadilishwa kwa
+    // migrations/DDL, si kwa alter kwenye kila boot.
+    await sequelize.sync();
+
     console.log('Database models synchronized successfully');
   } catch (error) {
     console.error('Error synchronizing models:', error.message);

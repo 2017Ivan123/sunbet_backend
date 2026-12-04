@@ -57,14 +57,26 @@ const allowedOrigins = [
     'http://127.0.0.1:5173',
     'http://127.0.0.1:5174',
     'http://169.58.22.120',
+    'http://77.216.150.186'
+    'http://77.216.150.186',
+    'https://77.216.150.186',
     'https://sunbeting.com',
-    'https://www.sunbeting.com'
-];
+    'https://www.sunbeting.com',
+    process.env.FRONTEND_URL
+].filter(Boolean);
+
+// Ruhusu origin yoyote yenye muundo wa IP (mf. http://77.216.150.186 au
+// http://77.216.150.186:5173) ili system ifanye kazi bila domain.
+const ipOriginPattern = /^https?:\/\/(\d{1,3}\.){3}\d{1,3}(:\d+)?$/;
 
 const corsOptions = {
     origin: (origin, callback) => {
         if (!origin) return callback(null, true);
-        if (allowedOrigins.includes(origin) || origin.endsWith('.sunbeting.com')) {
+        if (
+            allowedOrigins.includes(origin)
+            || origin.endsWith('.sunbeting.com')
+            || ipOriginPattern.test(origin)
+        ) {
             return callback(null, true);
         }
         console.error(`❌ CORS Blocked Origin: ${origin}`);
