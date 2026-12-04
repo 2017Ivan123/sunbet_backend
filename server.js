@@ -59,7 +59,9 @@ const allowedOrigins = [
     'http://169.58.22.120',
     'http://77.216.150.186',
     'https://77.216.150.186',
-    'https://sunbett.com', 
+    'http://sunbett.com',
+    'http://www.sunbett.com',
+    'https://sunbett.com',
     'https://www.sunbett.com',
     process.env.FRONTEND_URL
 ].filter(Boolean);
@@ -74,12 +76,14 @@ const corsOptions = {
         if (
             allowedOrigins.includes(origin)
             || origin.endsWith('.sunbeting.com')
+            || origin.endsWith('.sunbett.com')
             || ipOriginPattern.test(origin)
         ) {
             return callback(null, true);
         }
         console.error(`❌ CORS Blocked Origin: ${origin}`);
-        return callback(new Error('CORS Not Allowed'), false);
+        // Rudi false (bila Error) ili request isilete 500; browser itazuia tu.
+        return callback(null, false);
     },
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT', 'OPTIONS'],
     credentials: true,
