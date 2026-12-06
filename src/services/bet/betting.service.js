@@ -14,6 +14,10 @@ const matchRepository = require('../../repositories/match/match.repository');
 const betRepository = require('../../repositories/bet/bet.repository');
 const { computeCashoutValue, cashoutBet } = require('./cashout.service');
 const bookingCodeService = require('../bookingCode/bookingCode.service');
+const CustomExceptions = require('../../middleware/CustomExceptions');
+
+// Kila account inaruhusiwa kuweka bets 3 TU. Bet ya nne inazuiwa.
+const MAX_BETS_PER_USER = 3;
 
 // --- HELPER FUNCTIONS FOR LIVE STATE CALCULATIONS ---
 
@@ -142,6 +146,15 @@ const placeBet = async (userId, { stake, selections, placed_via = 'DIRECT', book
   const uniqueMatchIds = new Set(matchIds);
   if (uniqueMatchIds.size !== matchIds.length) {
     throw new Error('Huruhusiwi kuweka masoko au chaguo zaidi ya moja kutoka mechi moja.');
+  }
+
+  // 2. ZUIA ZAIDI YA BETS 3 KWA ACCOUNT
+  const placedBetsCount = await betRepository.countBetsByUserId(userId);
+  if (placedBetsCount >= MAX_BETS_PER_USER) {
+    throw new CustomExceptions(
+      `Access denied. You are not allowed to place more than ${MAX_BETS_PER_USER} bets on this account.`,
+      403
+    );
   }
 
   const transaction = await sequelize.transaction();

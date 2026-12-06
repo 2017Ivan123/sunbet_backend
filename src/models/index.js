@@ -1,5 +1,6 @@
 // models/index.js
 
+const { DataTypes } = require('sequelize');
 const sequelize = require('../config/database');
 const User = require('./user/user.model');
 
@@ -79,8 +80,33 @@ Object.keys(models).forEach(modelName => {
   }
 });
 
+// Ongeza column mpya kwenye database iliyopo tayari (sync() bila `alter`
+// haiwezi kuongeza column kwenye table iliyokuwepo). Hii ni migration ndogo
+// inayoendeshwa salama kila server inapoanza.
+const ensureUserSchema = async () => {
+  const queryInterface = sequelize.getQueryInterface();
+  let columns;
+  try {
+    columns = await queryInterface.describeTable('users');
+  } catch (error) {
+    // Table haijatengenezwa bado - sync() itaiunda na column ikiwa ndani.
+    return;
+  }
+
+  if (!columns.email) {
+    await queryInterface.addColumn('users', 'email', {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+      unique: true,
+    });
+    console.log('Migration: users.email column added');
+  }
+};
+
 const initModels = async () => {
   try {
+    await ensureUserSchema();
+
     // TUNATUMIA `sync()` BILA `alter: true`.
     // `alter: true` inajaribu kuongeza indexes kila app inapofunguka; MySQL
     // InnoDB inaruhusu keys 64 kwa table, hivyo baada ya restart kadhaa

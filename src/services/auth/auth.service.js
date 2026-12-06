@@ -18,21 +18,56 @@ const {
 
 const { authPlugins } = require('mysql2');
 
+// Normalize Tanzanian phone numbers to 255XXXXXXXXX.
+// Accepts 9 digits (712345678), 0XXXXXXXXX, +255XXXXXXXXX, or 255XXXXXXXXX.
+const normalizePhoneNumber = (phone) => {
+  let cleaned = String(phone || '').replace(/\D/g, '');
+
+  if (cleaned.startsWith('255')) {
+    return cleaned;
+  }
+  if (cleaned.startsWith('0') && cleaned.length === 10) {
+    return '255' + cleaned.substring(1);
+  }
+  if (cleaned.length === 9) {
+    return '255' + cleaned;
+  }
+  return cleaned;
+};
 
 
-const registerUser = async (phone_number, password, promo_code = null) => {
 
-if (!phone_number || !password) {
-  throw new CustomExceptions('all fields required',400)
+const registerUser = async (email, phone_number, password, promo_code = null) => {
+
+if (!email || !phone_number || !password) {
+  throw new CustomExceptions('Email, phone number and password are required',400)
   
 }
 
-const trimmedPhonNumber = String(phone_number).trim();
+const trimmedEmail = String(email).trim().toLowerCase();
+const rawPhoneNumber = String(phone_number).trim();
+const trimmedPhonNumber = normalizePhoneNumber(rawPhoneNumber);
 
-  const existingUser = await userRepository.findByPhone(trimmedPhonNumber);
+// Basic email validation (server-side, in addition to the client check)
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+if (!emailPattern.test(trimmedEmail)) {
+  throw new CustomExceptions('Please enter a valid email address',400);
+}
+
+  // Kagua account iliyopo kwa namba iliyo-normalize, na pia ile ya awali
+  // (kwa account za zamani zilizosajiliwa bila 255).
+  let existingUser = await userRepository.findByPhone(trimmedPhonNumber);
+  if (!existingUser && rawPhoneNumber !== trimmedPhonNumber) {
+    existingUser = await userRepository.findByPhone(rawPhoneNumber);
+  }
 
   if (existingUser) {
     throw new CustomExceptions(`User with ${trimmedPhonNumber}  alredy exist`,400);
+  }
+
+  const existingEmail = await userRepository.findByEmail(trimmedEmail);
+  if (existingEmail) {
+    throw new CustomExceptions('This email address is already registered',400);
   }
 
   const hashedPassword = await bcrypt.hash(password, 10);
@@ -40,6 +75,7 @@ const trimmedPhonNumber = String(phone_number).trim();
   const trimmedPromoCode = promo_code ? String(promo_code).trim().toUpperCase() : null;
 
   const user = await userRepository.createUser({
+    email: trimmedEmail,
     phone_number:trimmedPhonNumber,
     password: hashedPassword,
     promo_code: trimmedPromoCode || null
@@ -57,6 +93,7 @@ const trimmedPhonNumber = String(phone_number).trim();
     data:{
       user:{
         id:user.id,
+        email:user.email,
         phone_number:user.phone_number,
         role:user.role,
         status:user.status,
@@ -78,9 +115,17 @@ if (!phone_number || !password) {
   
 }
   
-const user  = await userRepository.findByPhone(phone_number)
+const normalizedPhone = normalizePhoneNumber(phone_number);
+
+// Tafuta kwa namba iliyo-normalize (255...), kisha fallback kwa ile ya awali
+// ili account za zamani ziweze kuingia.
+let user = await userRepository.findByPhone(normalizedPhone);
+if (!user && String(phone_number).trim() !== normalizedPhone) {
+  user = await userRepository.findByPhone(String(phone_number).trim());
+}
+
 if (!user) {
-  throw new CustomExceptions(`User with ${phone_number}  not exist`,401)
+  throw new CustomExceptions(`User with ${normalizedPhone}  not exist`,401)
   
 }
 
@@ -101,6 +146,7 @@ if (!user) {
     data:{
       user:{
         id: user.id,
+        email: user.email,
         phone_number: user.phone_number,
         role: user.role,
         status: user.status,
@@ -152,8 +198,11 @@ const getProfile = async (userId) => {
 
   return {
     id: user.id,
+    email: user.email,
     phone_number: user.phone_number,
     balance: user.balance,
+    role: user.role,
+    status: user.status,
     created_at: user.createdAt,
     updated_at: user.updatedAt
   };

@@ -29,6 +29,9 @@ const findMatchByCode = async (matchCode) => {
 const findUpcomingMatches = async () => {
   return await Match.findAll({
     where: { status: 'UPCOMING' },
+    // `predetermined_script` ni kubwa sana; list ya upcoming haihitaji.
+    // Detail page (/match/:id) inaileta ikiwa needed.
+    attributes: { exclude: ['predetermined_script'] },
     order: [['date', 'ASC'], ['time', 'ASC']]
   });
 };

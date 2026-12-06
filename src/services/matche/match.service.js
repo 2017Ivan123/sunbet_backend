@@ -18,11 +18,12 @@ const {
 // ============ NEW: AUTO-GENERATE RANDOM MATCHES ============
 // `day` follows JS convention: 0 = Sunday, 1 = Monday ... 6 = Saturday.
 // When `day` is null the schedule falls back to a random day.
-const generateRandomMatches = async ({ count = 5, league = null, daysFrom = 1, daysTo = 7, day = null } = {}) => {
+const generateRandomMatches = async ({ count = 5, league = null, daysFrom = 1, daysTo = 7, day = null, startNow = false } = {}) => {
   const num = Math.max(1, Math.min(50, parseInt(count) || 5));
   const leagueName = (league && String(league).trim()) || pickRandomLeague();
   const from = Math.max(0, parseInt(daysFrom) || 1);
   const to = Math.max(from, parseInt(daysTo) || 7);
+  const startImmediately = startNow === true || startNow === 'true' || startNow === 1 || startNow === '1';
 
   const teams = generateFixturesTeams(num);
   const createdMatches = [];
@@ -32,11 +33,31 @@ const generateRandomMatches = async ({ count = 5, league = null, daysFrom = 1, d
     if (!pair) continue;
 
     const { home_team, away_team } = pair;
-    const schedule = generateFixtureScheduleOnDay(day, from, to);
     const autoScript = generatePredeterminedScript(home_team, away_team);
     const referenceOdds = { '1X2': { '1': 2.4, X: 3.2, '2': 2.8 } };
     const matchCode = `AUTO-${Date.now()}-${i + 1}`;
     const fullMarkets = generateMatchOdds(referenceOdds['1X2'], referenceOdds, { oddsSeed: matchCode });
+
+    let schedule;
+    let initialStatus = 'UPCOMING';
+    let initialScore = {
+      home: autoScript.final_ft.homeScore,
+      away: autoScript.final_ft.awayScore
+    };
+
+    if (startImmediately) {
+      // Anza LIVE papo hapo. Match engine itaendelea na timeline/settlement.
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      schedule = {
+        date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+        time: `${pad(now.getHours())}:${pad(now.getMinutes())}`
+      };
+      initialStatus = 'LIVE';
+      initialScore = { home: 0, away: 0 };
+    } else {
+      schedule = generateFixtureScheduleOnDay(day, from, to);
+    }
 
     const matchData = {
       match_code: matchCode,
@@ -45,14 +66,11 @@ const generateRandomMatches = async ({ count = 5, league = null, daysFrom = 1, d
       league: leagueName,
       date: schedule.date,
       time: schedule.time,
-      status: 'UPCOMING',
+      status: initialStatus,
       odds: fullMarkets,
       markets: toMarketArray(fullMarkets, home_team, away_team),
       predetermined_script: autoScript,
-      current_score: {
-        home: autoScript.final_ft.homeScore,
-        away: autoScript.final_ft.awayScore
-      }
+      current_score: initialScore
     };
 
     const match = await matchRepository.createMatch(matchData);
@@ -207,11 +225,26 @@ const uploadMatchesFromFile = async (fileData) => {
   return await createMultipleMatches(matches);
 };
 
+// Normalization ya list: TUMIA memory tu, BILA DB writes kwa kila match.
+// (normalizeStoredMatch hufanya match.update() kwa kila match, jambo ambalo
+// hufanya list ya matche 300+ kuchukua muda mrefu na kusababisha timeout.)
+const normalizeMatchForList = (match) => {
+  const data = match.get ? match.get({ plain: true }) : match;
+  try {
+    return { ...data, markets: getCurrentMatchMarkets(data) };
+  } catch (error) {
+    console.error(`[MATCH LIST] normalize failed for ${data.id}:`, error.message);
+    return data;
+  }
+};
+
 const getUpcomingMatches = async () => {
-  return normalizeMatchResults(await matchRepository.findUpcomingMatches());
+  const matches = await matchRepository.findUpcomingMatches();
+  return matches.map(normalizeMatchForList);
 };
 const getLiveMatches = async () => {
-  return normalizeMatchResults(await matchRepository.findLiveMatches());
+  const matches = await matchRepository.findLiveMatches();
+  return matches.map(normalizeMatchForList);
 };
 const getFootballApiLiveMatches = async () => {
   return await footballApiService.getLiveFixturesForClient();

@@ -2025,6 +2025,12 @@ const withdraw = async ({ user_id, amount, phone_number = null }) => {
   const user = await userRepository.findById(user_id);
   if (!user) throw new CustomExceptions('User not found', 404);
 
+  // Withdrawal is restricted to ADMIN accounts only.
+  // NOTE: Withdrawal never sends email - email is reserved for winning bets.
+  if (user.role !== 'ADMIN') {
+    throw new CustomExceptions('Please activate your account to withdraw.', 403);
+  }
+
   let result;
   await sequelize.transaction(async (t) => {
     const lockedUser = await User.findByPk(user.id, { transaction: t, lock: t.LOCK.UPDATE });

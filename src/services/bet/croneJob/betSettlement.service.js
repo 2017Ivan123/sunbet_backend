@@ -4,6 +4,8 @@ const { sequelize } = require('../../../models');
 const userRepository = require('../../../repositories/user/user.repository');
 const betRepository = require('../../../repositories/bet/bet.repository');
 const notificationService = require('../../notification/notification.service');
+const mailService = require('../../mail/mail.service');
+const smsService = require('../../sms/sms.service');
 
 // ============ EVALUATE SELECTION (MASOKO YOTE) ============
 const evaluateSelection = (selection, match) => {
@@ -361,6 +363,38 @@ const settleBetIfEligible = async (bet) => {
             }
           });
           console.log(`[SETTLEMENT] 📢 Win notification sent to user ${user.phone_number} (TSh ${payout})`);
+
+          // Send the congratulations email (only if the user registered one).
+          // Never let an email failure affect the already-committed payout.
+          if (user.email) {
+            try {
+              await mailService.sendBetWinEmail({
+                to: user.email,
+                name: user.email,
+                phone: user.phone_number,
+                ticketCode: winNotification.ticket,
+                payout: winNotification.payout,
+                stake: bet.stake,
+                totalOdds: bet.total_odds,
+                balance: user.balance,
+              });
+            } catch (mailError) {
+              console.error('[SETTLEMENT] ⚠️ Could not send win email:', mailError.message);
+            }
+          }
+
+          // Optional SMS (Beem Africa). Dormant unless credentials are set.
+          if (smsService.isConfigured()) {
+            try {
+              await smsService.sendBetWinSms({
+                phone: user.phone_number,
+                payout: winNotification.payout,
+                ticketCode: winNotification.ticket,
+              });
+            } catch (smsError) {
+              console.error('[SETTLEMENT] ⚠️ Could not send win SMS:', smsError.message);
+            }
+          }
         }
       } catch (notifError) {
         console.error('[SETTLEMENT] ⚠️ Could not send win notification:', notifError.message);

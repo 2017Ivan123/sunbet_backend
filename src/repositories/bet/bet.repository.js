@@ -350,6 +350,11 @@ const getBetCountByUserAndStatus = async (userId, status) => {
   });
 };
 
+// ============ TOTAL BETS PLACED BY A USER ============
+const countBetsByUserId = async (userId) => {
+  return await Bet.count({ where: { user_id: userId } });
+};
+
 // ============ FIND UNACKNOWLEDGED WINS BY USER ID ============
 const findUnacknowledgedWins = async (userId, transaction = null) => {
   return await Bet.findAll({
@@ -452,6 +457,7 @@ module.exports = {
   // Counts
   getBetCountByStatus,
   getBetCountByUserAndStatus,
+  countBetsByUserId,
 
   // Dashboard
   getBetStats,

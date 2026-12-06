@@ -8,6 +8,16 @@ const User = sequelize.define('User', {
     primaryKey: true,
     allowNull: false,
   },
+  email: {
+    type: DataTypes.STRING(255),
+    allowNull: true,
+    unique: {
+      msg: 'Email hii imeshasajiliwa.'
+    },
+    validate: {
+      isEmail: { msg: 'Ingiza email halali.' }
+    }
+  },
   phone_number: {
     type: DataTypes.STRING(20),
     allowNull: false,

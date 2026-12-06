@@ -6,8 +6,8 @@ const responseBuilder = require('../../utils/response.builder')
 // ============ REGISTER ============
 async function register(req, res,next){
   try {
-     const { phone_number, password, promo_code } = req.body;
-    const result = await userService.registerUser(phone_number, password, promo_code);
+     const { email, phone_number, password, promo_code } = req.body;
+    const result = await userService.registerUser(email, phone_number, password, promo_code);
     return res.status(result.status || 200).json(result);
   } catch (err) {
     next(err)
@@ -88,6 +88,7 @@ const getProfile = async (req, res,next) => {
       message: 'Profile retrieved', 
       data: {
         id: user.id,
+        email: user.email,
         phone_number: user.phone_number,
         balance: user.balance, // <- Hii ni muhimu!
         role: user.role,

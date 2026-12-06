@@ -10,6 +10,10 @@ const findByPhone = async (phone_number) => {
   return await User.findOne({ where: { phone_number } });
 };
 
+const findByEmail = async (email) => {
+  return await User.findOne({ where: { email: String(email).trim().toLowerCase() } });
+};
+
 const findById = async (id) => {
   return await User.findByPk(id);
 };
@@ -200,6 +204,7 @@ const countAllUsers = async () => {
 module.exports = {
   createUser,
   findByPhone,
+  findByEmail,
   findById,
   deposite,
   withdraw, 

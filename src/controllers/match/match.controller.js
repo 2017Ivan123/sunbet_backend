@@ -171,13 +171,14 @@ const updateMatchOdds = async (req, res) => {
 // ============ NEW: AUTO-GENERATE RANDOM MATCHES ============
 const generateMatches = async (req, res) => {
   try {
-    const { count, league, daysFrom, daysTo, day } = req.body || {};
+    const { count, league, daysFrom, daysTo, day, startNow } = req.body || {};
     const result = await matchService.generateRandomMatches({
       count,
       league,
       daysFrom,
       daysTo,
-      day
+      day,
+      startNow
     });
 
     return res.status(201).json({
