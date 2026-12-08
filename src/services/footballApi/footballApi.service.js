@@ -6,16 +6,17 @@ const { toMarketArray } = require('../../utils/marketArray.util');
 
 const API_BASE_URL = 'https://api.5dollarfootballapi.com/v1';
 const API_MATCH_SOURCE = 'FOOTBALL_API';
-const FIXTURE_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
-const FIXTURE_RETRY_INTERVAL_MS = 30 * 60 * 1000;
+const FIXTURE_SYNC_INTERVAL_MS = 15 * 60 * 1000;
+const FIXTURE_RETRY_INTERVAL_MS = 2 * 60 * 1000;
 const FIXTURE_LOOKAHEAD_DAYS = 7;
-const LIVE_SYNC_CRON = '* * * * *';
-const LIVE_CACHE_TTL_MS = 60 * 1000;
-const FIXTURE_STATUS_RECHECK_INTERVAL_MS = 60 * 1000;
-const MAX_FIXTURE_STATUS_CHECKS_PER_SYNC = 4;
+const LIVE_SYNC_CRON = '*/30 * * * * *';
+const LIVE_CACHE_TTL_MS = 15 * 1000;
+const FIXTURE_STATUS_RECHECK_INTERVAL_MS = 30 * 1000;
+const MAX_FIXTURE_STATUS_CHECKS_PER_SYNC = 20;
 const FIXTURE_ODDS_CACHE_TTL_MS = 10 * 60 * 1000;
 
-let syncInProgress = false;
+let scheduledSyncInProgress = false;
+let liveSyncInProgress = false;
 let nextFixtureSyncAt = 0;
 let lastScheduledSyncHadFixtures = false;
 let socketServer = null;
@@ -314,37 +315,77 @@ const saveMatch = async (matchData) => {
         odds: existing.odds,
         markets: existing.markets
       };
-    const wasLive = existing.status === 'LIVE';
+    const prevStatus = existing.status;
+    const prevScore = JSON.stringify(existing.current_score || {});
+    const prevMinute = existing.live_minute;
+    const prevLiveStatus = existing.live_status;
+
     await existing.update(updateData);
 
-    if (wasLive && matchData.status === 'FINISHED' && socketServer) {
-      const score = matchData.current_score || existing.current_score || {};
-      socketServer.emit('match_finished', {
-        match_id: existing.id,
-        final_score: {
-          homeScore: Number(score.home ?? score.homeScore ?? 0),
-          awayScore: Number(score.away ?? score.awayScore ?? 0)
-        }
-      });
+    const newScore = JSON.stringify(updateData.current_score || {});
+    const scoreOrClockChanged = (
+      prevScore !== newScore
+      || prevMinute !== updateData.live_minute
+      || prevLiveStatus !== updateData.live_status
+    );
+
+    if (socketServer) {
+      if (prevStatus !== 'LIVE' && matchData.status === 'LIVE') {
+        socketServer.emit('match_status_change', {
+          match_id: existing.id,
+          status: 'LIVE',
+          match_data: existing.get({ plain: true })
+        });
+      }
+
+      if (matchData.status === 'LIVE' && scoreOrClockChanged) {
+        socketServer.emit('match_score_update', {
+          match_id: existing.id,
+          current_score: updateData.current_score,
+          elapsed_minute: updateData.live_status === 'HT' ? null : updateData.live_minute,
+          live_minute: updateData.live_minute,
+          live_status: updateData.live_status,
+          markets: updateData.markets
+        });
+      }
+
+      if (prevStatus !== 'FINISHED' && matchData.status === 'FINISHED') {
+        const score = matchData.current_score || existing.current_score || {};
+        socketServer.emit('match_finished', {
+          match_id: existing.id,
+          final_score: {
+            homeScore: Number(score.home ?? score.homeScore ?? 0),
+            awayScore: Number(score.away ?? score.awayScore ?? 0)
+          }
+        });
+      }
     }
-  } else {
-    await Match.create(matchData);
+
+    return { created: false, updated: true, statusChanged: prevStatus !== matchData.status };
   }
+
+  const created = await Match.create(matchData);
+  if (socketServer && (matchData.status === 'UPCOMING' || matchData.status === 'LIVE')) {
+    socketServer.emit('match_created', created.get({ plain: true }));
+  }
+  return { created: true, updated: false, statusChanged: true };
 };
 
 const saveFixtures = async (fixtures) => {
   let saved = 0;
+  let changed = 0;
 
   for (const fixture of fixtures) {
     try {
-      await saveMatch(normalizeFixture(fixture));
+      const result = await saveMatch(normalizeFixture(fixture));
       saved += 1;
+      if (result.created || result.statusChanged) changed += 1;
     } catch (error) {
       console.error(`[FOOTBALL API] Could not store fixture ${fixture?.id ?? 'unknown'}: ${error.message}`);
     }
   }
 
-  return saved;
+  return { saved, changed };
 };
 
 const getLiveFixtures = async ({ forceRefresh = false } = {}) => {
@@ -488,7 +529,14 @@ const syncScheduledFixtures = async () => {
   let succeeded = true;
   let savedFixtures = 0;
 
-  for (let day = 0; day < FIXTURE_LOOKAHEAD_DAYS; day += 1) {
+  // Sync today (0) and tomorrow (1) first for immediate display, then yesterday (-1) to
+  // reconcile finished matches, then the remaining lookahead days.
+  const dayOffsets = [0, 1, -1];
+  for (let d = 2; d < FIXTURE_LOOKAHEAD_DAYS; d += 1) {
+    dayOffsets.push(d);
+  }
+
+  for (const day of dayOffsets) {
     const startTime = Math.floor((utcToday.getTime() + day * 24 * 60 * 60 * 1000) / 1000);
 
     try {
@@ -497,12 +545,16 @@ const syncScheduledFixtures = async () => {
         end_time: startTime + 24 * 60 * 60,
         status: 'all'
       });
-      const saved = await saveFixtures(fixtures);
+      const { saved, changed } = await saveFixtures(fixtures);
       savedFixtures += saved;
-      console.log(`[FOOTBALL API] Synced ${saved} fixtures for UTC day ${day + 1}/${FIXTURE_LOOKAHEAD_DAYS}`);
+      console.log(`[FOOTBALL API] Synced ${saved} fixtures for UTC offset ${day}`);
+
+      if (changed > 0 && socketServer) {
+        socketServer.emit('matches_updated', { source: API_MATCH_SOURCE });
+      }
     } catch (error) {
       succeeded = false;
-      console.error(`[FOOTBALL API] Fixture sync failed for UTC day ${day + 1}: ${error.message}`);
+      console.error(`[FOOTBALL API] Fixture sync failed for UTC offset ${day}: ${error.message}`);
     }
   }
 
@@ -529,7 +581,7 @@ const syncLiveFixtures = async () => {
       (fixtureStatusCheckTimes.get(String(first.external_id)) || 0)
       - (fixtureStatusCheckTimes.get(String(second.external_id)) || 0)
     ));
-  let finished = 0;
+  let resolved = 0;
   let checked = 0;
 
   for (const fixture of fixturesToVerify) {
@@ -554,22 +606,26 @@ const syncLiveFixtures = async () => {
       }
 
       const match = normalizeFixture(payload.data);
-      if (match.status !== 'FINISHED') continue;
+      if (match.status === 'LIVE') continue;
 
       await saveMatch(match);
       fixtureStatusCheckTimes.delete(externalId);
-      finished += 1;
+      resolved += 1;
     } catch (error) {
       console.error(`[FOOTBALL API] Could not verify fixture ${externalId} final status: ${error.message}`);
     }
   }
 
-  console.log(`[FOOTBALL API] Synced ${fixtures.length} live fixtures; verified ${finished} finished fixtures`);
+  if (resolved > 0 && socketServer) {
+    socketServer.emit('matches_updated', { source: API_MATCH_SOURCE });
+  }
+
+  console.log(`[FOOTBALL API] Synced ${fixtures.length} live fixtures; resolved ${resolved} non-live fixtures`);
 };
 
-const syncFootballFixtures = async () => {
-  if (syncInProgress) return;
-  syncInProgress = true;
+const syncScheduledFixturesIfDue = async () => {
+  if (scheduledSyncInProgress) return;
+  scheduledSyncInProgress = true;
 
   try {
     const storedFixtureCount = await Match.count({
@@ -588,11 +644,23 @@ const syncFootballFixtures = async () => {
         succeeded && saved > 0 ? FIXTURE_SYNC_INTERVAL_MS : FIXTURE_RETRY_INTERVAL_MS
       );
     }
+  } catch (error) {
+    console.error(`[FOOTBALL API] Scheduled fixture sync failed: ${error.message}`);
+  } finally {
+    scheduledSyncInProgress = false;
+  }
+};
+
+const syncLiveFixturesSafe = async () => {
+  if (liveSyncInProgress) return;
+  liveSyncInProgress = true;
+
+  try {
     await syncLiveFixtures();
   } catch (error) {
     console.error(`[FOOTBALL API] Live fixture sync failed: ${error.message}`);
   } finally {
-    syncInProgress = false;
+    liveSyncInProgress = false;
   }
 };
 
@@ -604,8 +672,12 @@ const startFootballApiSync = (io = null) => {
     return;
   }
 
-  cron.schedule(LIVE_SYNC_CRON, syncFootballFixtures);
-  void syncFootballFixtures();
+  cron.schedule(LIVE_SYNC_CRON, () => {
+    void syncLiveFixturesSafe();
+    void syncScheduledFixturesIfDue();
+  });
+  void syncLiveFixturesSafe();
+  void syncScheduledFixturesIfDue();
 };
 
 module.exports = {

@@ -72,6 +72,29 @@ const getUpcomingMatches = async (req, res) => {
   }
 };
 
+const getAdminMatches = async (req, res) => {
+  try {
+    const { status, search, source, limit, offset } = req.query;
+    const result = await matchService.getAdminMatches({
+      status,
+      search,
+      source,
+      limit,
+      offset
+    });
+    return res.status(200).json({
+      success: true,
+      data: result.matches,
+      total: result.total
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+};
+
 const getLiveMatches = async (req, res) => {
   try {
     const matches = await matchService.getLiveMatches();
@@ -194,6 +217,42 @@ const generateMatches = async (req, res) => {
   }
 };
 
+const updateMatch = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const updatedMatch = await matchService.updateMatch(id, req.body);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Mechi imesasishwa kikamilifu.',
+      data: updatedMatch
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: error.message
+    });
+  }
+};
+
+const deleteMatch = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const deleted = await matchService.deleteMatch(id);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Mechi imefutwa kikamilifu.',
+      data: deleted
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: error.message
+    });
+  }
+};
+
 const updateMatchStatus = async (req, res) => {
   try {
     const { id } = req.params;
@@ -216,11 +275,14 @@ const updateMatchStatus = async (req, res) => {
 module.exports = {
   createMatch,
   getUpcomingMatches,
+  getAdminMatches,
   uploadMatchesFile,
   getLiveMatches,
   getFootballApiLiveMatches,
   getFootballApiMarkets,
   getMatchDetails,
+  updateMatch,
+  deleteMatch,
   updateMatchOdds,
   createMultipleMatches,
   updateMatchStatus,

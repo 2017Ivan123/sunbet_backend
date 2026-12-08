@@ -28,6 +28,7 @@ const depositRoutes = require('./src/routes/deposit/deposit.routes');
 const notificationService = require('./src/services/notification/notification.service');
 const fcmService = require('./src/services/fcm/fcm.service');
 const moneyService = require('./src/services/money/money.service');
+const matchService = require('./src/services/matche/match.service');
 const heroRoutes = require('./src/routes/hero/hero.routes');
 const { verifyAccessToken } = require('./src/utils/jwt');
 
@@ -112,6 +113,7 @@ const io = new Server(server, {
 });
 
 notificationService.initNotificationService(io);
+matchService.setSocketServer(io);
 
 // Event listener pale client (Vue/React/Mobile) anapoconnect
 io.on('connection', (socket) => {

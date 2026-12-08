@@ -15,6 +15,43 @@ const {
   pickRandomLeague
 } = require('../../utils/fixtureGenerator.util');
 
+let socketServer = null;
+
+const setSocketServer = (io) => {
+  socketServer = io;
+};
+
+const emitMatchEvent = (event, payload) => {
+  if (socketServer) {
+    socketServer.emit(event, payload);
+  }
+};
+
+const getNowInApiTimezone = () => {
+  const tz = process.env.FOOTBALL_API_TIME_ZONE || 'Africa/Nairobi';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(new Date());
+  const v = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return new Date(`${v.year}-${v.month}-${v.day}T${v.hour}:${v.minute}:${v.second}`);
+};
+
+const isStaleFootballApiUpcoming = (match, nowInTz) => {
+  if (match.source !== 'FOOTBALL_API') return false;
+  if (!match.date || !match.time) return false;
+  const kickoff = new Date(`${match.date}T${match.time}:00`);
+  if (Number.isNaN(kickoff.getTime())) return false;
+  // Exclude API upcoming matches whose scheduled kickoff passed more than 15 minutes ago
+  return (nowInTz.getTime() - kickoff.getTime()) > 15 * 60 * 1000;
+};
+
 // ============ NEW: AUTO-GENERATE RANDOM MATCHES ============
 // `day` follows JS convention: 0 = Sunday, 1 = Monday ... 6 = Saturday.
 // When `day` is null the schedule falls back to a random day.
@@ -77,6 +114,10 @@ const generateRandomMatches = async ({ count = 5, league = null, daysFrom = 1, d
     createdMatches.push(match);
   }
 
+  if (createdMatches.length > 0) {
+    emitMatchEvent('matches_updated', { source: 'ADMIN' });
+  }
+
   return {
     created: createdMatches,
     total: createdMatches.length,
@@ -97,6 +138,7 @@ const createMatch = async (inputData) => {
   // 1. Zaa kiotomatiki Predetermined Script (FT, HT, Stats & Full Timeline)
   const autoScript = generatePredeterminedScript(home_team, away_team);
   const matchCode = match_id || `MCH-${Date.now()}`;
+  const status = inputData.status || 'UPCOMING';
 
   const referenceOdds = {
     ...odds,
@@ -107,22 +149,24 @@ const createMatch = async (inputData) => {
   // 3. Andaa Data tayari kuingia kwenye Database
   const finalMatchData = {
     match_code: matchCode,
-    home_team,
-    away_team,
-    league: league || 'General League',
+    home_team: String(home_team).trim(),
+    away_team: String(away_team).trim(),
+    league: (league && String(league).trim()) || 'General League',
     date,
     time,
-    status: inputData.status || 'UPCOMING',
+    status,
     odds: fullMarkets,
     markets: toMarketArray(fullMarkets, home_team, away_team),
     predetermined_script: autoScript,
-    current_score: {
-      home: autoScript.final_ft.homeScore,
-      away: autoScript.final_ft.awayScore
-    }
+    current_score: status === 'FINISHED'
+      ? { home: autoScript.final_ft.homeScore, away: autoScript.final_ft.awayScore }
+      : { home: 0, away: 0 }
   };
 
-  return await matchRepository.createMatch(finalMatchData);
+  const created = await matchRepository.createMatch(finalMatchData);
+  const normalized = normalizeMatchForList(created);
+  emitMatchEvent('match_created', normalized);
+  return normalized;
 };
 
 
@@ -155,27 +199,27 @@ const createMultipleMatches = async (matchesData) => {
         '1X2': base1X2
       };
       const matchCode = data.match_id || `MCH-${Date.now()}-${i}`;
+      const status = data.status || 'UPCOMING';
       const fullMarkets = generateMatchOdds(referenceOdds['1X2'], referenceOdds, { oddsSeed: matchCode });
 
       const matchData = {
         match_code: matchCode,
-        home_team: data.home_team,
-        away_team: data.away_team,
-        league: data.league || 'General League',
+        home_team: String(data.home_team).trim(),
+        away_team: String(data.away_team).trim(),
+        league: (data.league && String(data.league).trim()) || 'General League',
         date: data.date,
         time: data.time,
-        status: data.status || 'UPCOMING',
+        status,
         odds: fullMarkets,
         markets: toMarketArray(fullMarkets, data.home_team, data.away_team),
         predetermined_script: autoScript,
-        current_score: {
-          home: autoScript.final_ft.homeScore,
-          away: autoScript.final_ft.awayScore
-        }
+        current_score: status === 'FINISHED'
+          ? { home: autoScript.final_ft.homeScore, away: autoScript.final_ft.awayScore }
+          : { home: 0, away: 0 }
       };
 
       const match = await matchRepository.createMatch(matchData);
-      createdMatches.push(match);
+      createdMatches.push(normalizeMatchForList(match));
     } catch (error) {
       errors.push(`Match #${i + 1}: ${error.message}`);
     }
@@ -183,6 +227,10 @@ const createMultipleMatches = async (matchesData) => {
 
   if (createdMatches.length === 0 && errors.length > 0) {
     throw new Error(`Hakuna mechi iliyoundwa. Makosa: ${errors.join('; ')}`);
+  }
+
+  if (createdMatches.length > 0) {
+    emitMatchEvent('matches_updated', { source: 'ADMIN' });
   }
 
   return {
@@ -240,11 +288,21 @@ const normalizeMatchForList = (match) => {
 
 const getUpcomingMatches = async () => {
   const matches = await matchRepository.findUpcomingMatches();
-  return matches.map(normalizeMatchForList);
+  const nowInTz = getNowInApiTimezone();
+  return matches
+    .map(normalizeMatchForList)
+    .filter((match) => !isStaleFootballApiUpcoming(match, nowInTz));
 };
 const getLiveMatches = async () => {
   const matches = await matchRepository.findLiveMatches();
   return matches.map(normalizeMatchForList);
+};
+const getAdminMatches = async (filters = {}) => {
+  const { rows, count } = await matchRepository.findAllMatchesAdmin(filters);
+  return {
+    matches: rows.map(normalizeMatchForList),
+    total: count
+  };
 };
 const getFootballApiLiveMatches = async () => {
   return await footballApiService.getLiveFixturesForClient();
@@ -260,12 +318,66 @@ const getMatchDetails = async (matchId) => {
   return normalizeStoredMatch(match);
 };
 
+const updateMatch = async (matchId, inputData) => {
+  const match = await matchRepository.findMatchById(matchId);
+  if (!match) {
+    throw new Error('Mechi haijapatikana.');
+  }
+
+  const updateFields = {};
+  if (inputData.home_team !== undefined) updateFields.home_team = String(inputData.home_team).trim();
+  if (inputData.away_team !== undefined) updateFields.away_team = String(inputData.away_team).trim();
+  if (inputData.league !== undefined) updateFields.league = (inputData.league && String(inputData.league).trim()) || 'General League';
+  if (inputData.date !== undefined) updateFields.date = inputData.date;
+  if (inputData.time !== undefined) updateFields.time = inputData.time;
+  if (inputData.status !== undefined) {
+    const allowedStatuses = ['UPCOMING', 'LIVE', 'FINISHED', 'CANCELLED'];
+    if (!allowedStatuses.includes(inputData.status)) {
+      throw new Error('Status ya mechi si sahihi.');
+    }
+    updateFields.status = inputData.status;
+  }
+
+  const homeTeam = updateFields.home_team || match.home_team;
+  const awayTeam = updateFields.away_team || match.away_team;
+
+  if (inputData.odds?.['1X2']) {
+    const base1X2 = normalizeBaseOdds(inputData.odds['1X2']);
+    if (Object.values(base1X2).some((value) => !value || value <= 1)) {
+      throw new Error('Odds zote za 1X2 zinahitajika (> 1.00).');
+    }
+    const referenceOdds = {
+      ...inputData.odds,
+      '1X2': base1X2
+    };
+    const odds = generateMatchOdds(referenceOdds['1X2'], referenceOdds, { oddsSeed: match.match_code });
+    updateFields.odds = odds;
+    updateFields.markets = toMarketArray(odds, homeTeam, awayTeam);
+  } else if (updateFields.home_team || updateFields.away_team) {
+    updateFields.markets = toMarketArray(match.odds, homeTeam, awayTeam);
+  }
+
+  await match.update(updateFields);
+  const normalized = normalizeMatchForList(match);
+  emitMatchEvent('matches_updated', { source: match.source || 'ADMIN', match_id: match.id });
+  return normalized;
+};
+
+const deleteMatch = async (matchId) => {
+  const deleted = await matchRepository.deleteMatch(matchId);
+  if (!deleted) {
+    throw new Error('Mechi haijapatikana.');
+  }
+  emitMatchEvent('match_deleted', { match_id: matchId });
+  return { id: matchId };
+};
+
 const updateMatchOdds = async (matchId, newOdds) => {
   const match = await matchRepository.findMatchById(matchId);
   if (!match) {
     throw new Error('Mechi haijapatikana.');
   }
-  const base1X2 = normalizeBaseOdds(newOdds?.['1X2'] || {});
+  const base1X2 = normalizeBaseOdds(newOdds?.['1X2'] || newOdds || {});
   if (Object.values(base1X2).some((value) => !value || value <= 1)) {
     throw new Error('Odds zote za 1X2 zinahitajika.');
   }
@@ -276,7 +388,9 @@ const updateMatchOdds = async (matchId, newOdds) => {
   const odds = generateMatchOdds(referenceOdds['1X2'], referenceOdds, { oddsSeed: match.match_code });
   const markets = toMarketArray(odds, match.home_team, match.away_team);
   await match.update({ odds, markets });
-  return match;
+  const normalized = normalizeMatchForList(match);
+  emitMatchEvent('match_odds_update', { match_id: match.id, markets: normalized.markets });
+  return normalized;
 };
 
 const normalizeStoredMatch = async (match) => {
@@ -310,16 +424,30 @@ const updateMatchStatus = async (matchId, status) => {
   if (!allowedStatuses.includes(status)) {
     throw new Error('Status ya mechi si sahihi.');
   }
-  return await matchRepository.updateMatchStatus(matchId, status);
+  const updated = await matchRepository.updateMatchStatus(matchId, status);
+  if (!updated) {
+    throw new Error('Mechi haijapatikana.');
+  }
+  const normalized = normalizeMatchForList(updated);
+  emitMatchEvent('match_status_change', {
+    match_id: updated.id,
+    status,
+    match_data: normalized
+  });
+  return normalized;
 };
 
 module.exports = {
+  setSocketServer,
   createMatch,
   getUpcomingMatches,
+  getAdminMatches,
   getMatchDetails,
   getLiveMatches,
   getFootballApiLiveMatches,
   getFootballApiMarkets,
+  updateMatch,
+  deleteMatch,
   updateMatchOdds,
   updateMatchStatus,
   uploadMatchesFromFile,
