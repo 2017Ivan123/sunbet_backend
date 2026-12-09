@@ -148,24 +148,27 @@ const placeBet = async (userId, { stake, selections, placed_via = 'DIRECT', book
     throw new Error('Huruhusiwi kuweka masoko au chaguo zaidi ya moja kutoka mechi moja.');
   }
 
-  // 2. ZUIA ZAIDI YA BETS 3 KWA ACCOUNT
-  const placedBetsCount = await betRepository.countBetsByUserId(userId);
-  if (placedBetsCount >= MAX_BETS_PER_USER) {
-    throw new CustomExceptions(
-      `Access denied. You are not allowed to place more than ${MAX_BETS_PER_USER} bets on this account.`,
-      403
-    );
+  // 2. Kagua User kwanza ili kujua role
+  const user = await userRepository.findById(userId);
+  if (!user || user.status !== 'ACTIVE') {
+    throw new Error('Akaunti haijapatikana au imefungiwa.');
+  }
+
+  // 3. ZUIA ZAIDI YA BETS 3 KWA ACCOUNT (kwa USER pekee; ADMIN hana limit)
+  if (user.role !== 'ADMIN') {
+    const placedBetsCount = await betRepository.countBetsByUserId(userId);
+    if (placedBetsCount >= MAX_BETS_PER_USER) {
+      throw new CustomExceptions(
+        `Access denied. You are not allowed to place more than ${MAX_BETS_PER_USER} bets on this account.`,
+        403
+      );
+    }
   }
 
   const transaction = await sequelize.transaction();
 
   try {
-    // 2. Kagua User na Salio
-    const user = await userRepository.findById(userId);
-    if (!user || user.status !== 'ACTIVE') {
-      throw new Error('Akaunti haijapatikana au imefungiwa.');
-    }
-
+    // 4. Kagua Salio
     const currentBalance = parseFloat(user.balance);
     if (currentBalance < numericStake) {
       throw new Error('Salio lako halitoshi kuweka mkeka huu.');

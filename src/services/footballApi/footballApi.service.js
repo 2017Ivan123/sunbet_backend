@@ -409,6 +409,15 @@ const getLiveFixtures = async ({ forceRefresh = false } = {}) => {
         return fixtures;
       });
     })
+    .catch((error) => {
+      // Provider akishindwa (mfano 429 rate limit), tumia cache ya mwisho
+      // badala ya kuangusha live matches.
+      if (cachedLiveFixtures) {
+        console.warn(`[FOOTBALL API] Live fetch failed (${error.message}); using cached live fixtures`);
+        return cachedLiveFixtures;
+      }
+      throw error;
+    })
     .finally(() => {
       liveFixturesRequest = null;
     });
@@ -417,7 +426,27 @@ const getLiveFixtures = async ({ forceRefresh = false } = {}) => {
 };
 
 const getLiveFixturesForClient = async () => {
-  const fixtures = await getLiveFixtures();
+  let fixtures;
+  try {
+    fixtures = await getLiveFixtures();
+  } catch (error) {
+    // Provider haipatikani (mfano rate limit). Tumia live matches zilizohifadhiwa DB
+    // ili frontend isikose live kabisa.
+    console.warn(`[FOOTBALL API] Live fixtures unavailable (${error.message}); using stored live matches`);
+    const storedLiveMatches = await Match.findAll({
+      where: { source: API_MATCH_SOURCE, status: 'LIVE' }
+    });
+    return storedLiveMatches.map((match) => {
+      const json = match.toJSON();
+      const liveMinute = json.live_minute ?? null;
+      return {
+        ...json,
+        live_minute: liveMinute,
+        live_status: json.live_status ?? null,
+        elapsed_minute: json.live_status === 'HT' ? null : liveMinute
+      };
+    });
+  }
   if (!fixtures.length) return [];
 
   const storedMatches = await Match.findAll({

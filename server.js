@@ -76,7 +76,7 @@ const corsOptions = {
         if (!origin) return callback(null, true);
         if (
             allowedOrigins.includes(origin)
-            || origin.endsWith('.sunbeting.com')
+            || origin.endsWith('.sunbett.com')
             || origin.endsWith('.sunbett.com')
             || ipOriginPattern.test(origin)
         ) {
