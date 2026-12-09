@@ -7,6 +7,7 @@ const http = require('http');
 const { Server } = require('socket.io'); 
 const helmet = require('helmet');
 const cors = require('cors');
+const compression = require('compression');
 const { startMatchCronJob, processMatchesLifecycle } = require('./src/cronJobs/match/matchEngine.cron');
 const { startFootballApiSync } = require('./src/services/footballApi/footballApi.service');
 
@@ -92,6 +93,7 @@ const corsOptions = {
 };
 
 app.use(cors(corsOptions));
+app.use(compression());
 app.use(
     express.json({
         limit: '100mb',
