@@ -39,18 +39,22 @@ const normalizePhoneNumber = (phone) => {
 
 const registerUser = async (email, phone_number, password, promo_code = null) => {
 
-if (!email || !phone_number || !password) {
-  throw new CustomExceptions('Email, phone number and password are required',400)
+if (!phone_number || !password) {
+  throw new CustomExceptions('Phone number and password are required',400)
   
 }
 
-const trimmedEmail = String(email).trim().toLowerCase();
+// Email ni OPTIONAL. Kama haijatolewa (au ni tupu), tunahifadhi null
+// (sio empty string) ili unique index isizuie watumiaji wengi wasio na email.
+const trimmedEmail = email && String(email).trim() !== ''
+  ? String(email).trim().toLowerCase()
+  : null;
 const rawPhoneNumber = String(phone_number).trim();
 const trimmedPhonNumber = normalizePhoneNumber(rawPhoneNumber);
 
-// Basic email validation (server-side, in addition to the client check)
+// Basic email validation (server-side) - only when email is provided.
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-if (!emailPattern.test(trimmedEmail)) {
+if (trimmedEmail && !emailPattern.test(trimmedEmail)) {
   throw new CustomExceptions('Please enter a valid email address',400);
 }
 
@@ -65,9 +69,11 @@ if (!emailPattern.test(trimmedEmail)) {
     throw new CustomExceptions(`User with ${trimmedPhonNumber}  alredy exist`,400);
   }
 
-  const existingEmail = await userRepository.findByEmail(trimmedEmail);
-  if (existingEmail) {
-    throw new CustomExceptions('This email address is already registered',400);
+  if (trimmedEmail) {
+    const existingEmail = await userRepository.findByEmail(trimmedEmail);
+    if (existingEmail) {
+      throw new CustomExceptions('This email address is already registered',400);
+    }
   }
 
   const hashedPassword = await bcrypt.hash(password, 10);

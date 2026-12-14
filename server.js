@@ -202,6 +202,11 @@ const start = async () => {
             // dakika ili deposits zilizokamilika zi-credit hata webhook isipofika.
             moneyService.startDalipayReconciliation();
             console.log(' DaliPay reconciliation cron started');
+
+            // TrivaPesa Reconciliation: inapoll /api/v1/transactions/{reference}
+            // kila dakika ili deposits zilizokamilika zi-credit hata webhook isipofika.
+            moneyService.startTrivaPesaReconciliation();
+            console.log(' TrivaPesa reconciliation cron started');
         });
 
     } catch (error) {

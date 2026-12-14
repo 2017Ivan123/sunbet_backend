@@ -124,6 +124,31 @@ async function dalipayWebhook(req, res, next) {
   }
 }
 
+// POST /api/money/trivapesa-webhook - PUBLIC webhook (no auth).
+// Raw body inatumika kuthibitisha X-TrivaPesa-Signature (HMAC-SHA256).
+async function trivaPesaWebhook(req, res, next) {
+  try {
+    const raw = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(req.body || {});
+    const signature =
+      req.headers['x-trivapesa-signature'] || req.headers['x-trivapay-signature'];
+    const { status, body } = await moneyService.trivaPesaWebhook(raw, signature);
+    return res.status(status).json(body);
+  } catch (err) {
+    console.error('TrivaPesa Webhook handled error:', err.message);
+    return res.status(200).json({ message: 'Webhook received', status: 'accepted' });
+  }
+}
+
+// POST /api/money/trivapesa/reconcile - ADMIN forces the TrivaPesa reconciliation sweep now
+async function trivaPesaReconcile(req, res, next) {
+  try {
+    const result = await moneyService.runTrivaPesaReconciliation();
+    return res.status(result.status).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
 // POST /api/money/dalipay/reconcile - ADMIN forces the DaliPay reconciliation sweep now
 async function dalipayReconcile(req, res, next) {
   try {
@@ -246,6 +271,9 @@ module.exports = {
   getProviderKeys,
   updateProviderKeys,
   checkDepositStatus,
+  // TrivaPesa
+  trivaPesaWebhook,
+  trivaPesaReconcile,
   // DaliPay
   dalipayWebhook,
   dalipayReconcile,

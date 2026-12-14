@@ -1,6 +1,6 @@
 // config/paymentGateway.config.js
 // Central place for all payment provider keys + the ACTIVE deposit gateway.
-// Admin anaweza kubadilisha gateway (DaliPay <-> PalmPesa <-> Snipe <-> AnyPay) bila kuandika upya code.
+// Admin anaweza kubadilisha gateway (DaliPay <-> PalmPesa <-> Snipe <-> AnyPay <-> TrivaPesa) bila kuandika upya code.
 // Server inapowaka upya, gateway hurudi kwenye DEFAULT_GATEWAY (dalipay).
 // API keys zimehifadhiwa kwenye DATABASE (table 'api_keys') na ku-seed kutoka
 // defaults hapa mara ya kwanza server inapoanza. Uki-zibadilisha via admin,
@@ -33,6 +33,12 @@ const PROVIDERS = {
     apiKey: 'wq_live_WshYJtAxHJralYNMyYPz_-TV6Q49Jj-urIJll5GKNDE',
     baseUrl: 'https://anypaytanzania.com',
   },
+  trivapesa: {
+    name: 'TrivaPesa',
+    apiKey: '',
+    webhookSecret: '',
+    baseUrl: 'https://api.trivapesa.com',
+  },
 };
 
 // Fields zinazoweza kuhaririwa (kuhifadhiwa DB) kwa kila provider.
@@ -41,6 +47,7 @@ const CREDENTIAL_FIELDS = {
   palmpesa: ['apiToken', 'userId', 'baseUrl'],
   snipe: ['apiKey', 'baseUrl'],
   anypay: ['apiKey', 'baseUrl'],
+  trivapesa: ['apiKey', 'webhookSecret', 'baseUrl'],
 };
 
 const DEFAULT_GATEWAY = 'dalipay';
@@ -80,7 +87,7 @@ function getActiveGateway() {
 function setActiveGateway(gateway) {
   const key = String(gateway || '').trim().toLowerCase();
   if (!PROVIDERS[key]) {
-    return { ok: false, error: `Invalid gateway "${gateway}". Chagua dalipay, palmpesa, snipe au anypay.` };
+    return { ok: false, error: `Invalid gateway "${gateway}". Chagua dalipay, palmpesa, snipe, anypay au trivapesa.` };
   }
   cached = { active: key };
   const persisted = writeSettings(cached);
@@ -150,7 +157,7 @@ function getProviderCredentials() {
 async function updateProviderCredentials(gateway, updates = {}) {
   const key = String(gateway || '').trim().toLowerCase();
   if (!PROVIDERS[key]) {
-    return { ok: false, error: `Invalid gateway "${gateway}". Chagua dalipay, palmpesa, snipe au anypay.` };
+    return { ok: false, error: `Invalid gateway "${gateway}". Chagua dalipay, palmpesa, snipe, anypay au trivapesa.` };
   }
 
   const allowed = CREDENTIAL_FIELDS[key] || [];

@@ -13,6 +13,12 @@ router.post('/snipe-webhook', moneyController.snipeWebhook);
 router.post('/anypay-webhook', moneyController.anyPayWebhook);
 // DaliPay hutuma collection.success / collection.failed (X-Signature HMAC).
 router.post('/dalipay-webhook', moneyController.dalipayWebhook);
+// TrivaPesa hutuma collection.* events (X-TrivaPesa-Signature HMAC).
+router.post('/trivapesa-webhook', moneyController.trivaPesaWebhook);
+router.post('/trivapay-webhook', moneyController.trivaPesaWebhook);
+
+// ============ TRIVAPESA RECONCILIATION (admin, kulazimisha sweep) ============
+router.post('/trivapesa/reconcile', authenticate, authorize(['ADMIN']), moneyController.trivaPesaReconcile);
 
 // ============ ANYPAY RECONCILIATION (admin, kulazimisha sweep) ============
 router.post('/anypay/reconcile', authenticate, authorize(['ADMIN']), moneyController.anyPayReconcile);

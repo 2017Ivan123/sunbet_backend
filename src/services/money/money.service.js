@@ -35,6 +35,7 @@ const DALIPAY = getProvider('dalipay');
 const PALMPESA = getProvider('palmpesa');
 const SNIPPE = getProvider('snipe');
 const ANYPAY = getProvider('anypay');
+const TRIVAPESA = getProvider('trivapesa');
 
 // Random Tanzanian names & regions so every PalmPesa deposit looks unique
 // (avoids PalmPesa flagging identical payer profiles).
@@ -126,6 +127,11 @@ if (!global.anypayTransactions) {
 // In-memory store of pending DaliPay collections keyed by our transaction_id.
 if (!global.dalipayTransactions) {
   global.dalipayTransactions = new Map();
+}
+
+// In-memory store of pending TrivaPesa collections keyed by our transaction_id.
+if (!global.trivapesaTransactions) {
+  global.trivapesaTransactions = new Map();
 }
 
 // Random email domain for Snipe payer profiles (kept unique per request).
@@ -1833,9 +1839,553 @@ const runDalipayReconciliation = async () => {
   });
 };
 
+// ============ DEPOSIT (TRIVAPESA) ============
+// TrivaPesa (https://trivapesa.com/docs): collections + payouts API.
+// Hapa tunatumia COLLECTIONS (deposit) tu - withdraw haigusiwi.
+
+async function processSuccessfulTrivaPesa(transaction, transactionKey, paymentData) {
+  if (transaction.status === 'completed') return transaction;
+
+  const amount = Number(paymentData.amount) || transaction.amount;
+  const bonusAmount = amount >= 150000 ? 10000 : 0;
+
+  const result = await creditBalance({
+    user_id: transaction.user_id,
+    amount,
+    bonusAmount,
+    reference: generateReference('DEP'),
+    description:
+      bonusAmount > 0
+        ? `Deposit TZS ${amount} + bonus TZS ${bonusAmount}`
+        : `Deposit TZS ${amount}`,
+    depositRequestId: transaction.deposit_request_id || null,
+  });
+
+  transaction.status = 'completed';
+  transaction.balance_added = true;
+  transaction.new_balance = result.user.balance;
+  transaction.completed_at = new Date().toISOString();
+  if (paymentData.reference) transaction.trivapesa_reference = paymentData.reference;
+  if (paymentData.network) transaction.channel = paymentData.network;
+  global.trivapesaTransactions.set(transactionKey, transaction);
+
+  console.log(`✅ TrivaPesa balance updated: +${amount} TZS for user ${transaction.user_id}`);
+  console.log(`💰 New balance: ${result.user.balance}`);
+
+  await notifyUser(transaction.user_phone, {
+    title: 'Payment Received',
+    message:
+      bonusAmount > 0
+        ? `Your deposit of TSh ${formatMoney(amount)} was received successfully plus bonus TZS ${formatMoney(bonusAmount)}. New balance: ${formatMoney(result.user.balance)}`
+        : `Your deposit of TSh ${formatMoney(amount)} was received successfully. New balance: ${formatMoney(result.user.balance)}`,
+    type: 'success',
+    metadata: {
+      type: 'deposit_received',
+      deposit_request_id: result.depositRequest.id,
+      amount,
+      balance: result.user.balance,
+    },
+  });
+
+  return transaction;
+}
+
+// POST /api/money/deposit - initiate a TrivaPesa collection (USSD push).
+const depositViaTrivaPesa = async ({ user_id, amount, phone_number }) => {
+  const amountNum = Number(amount);
+  if (!amountNum || amountNum < 500) {
+    throw new CustomExceptions('Amount must be at least 500 TZS', 400);
+  }
+  if (!phone_number) {
+    throw new CustomExceptions('Phone number is required', 400);
+  }
+
+  if (!TRIVAPESA.apiKey) {
+    throw new CustomExceptions(
+      'TrivaPesa API key haijawekwa. Msimamizi aweke API key kwanza kwenye admin panel.',
+      500
+    );
+  }
+
+  const user = await userRepository.findById(user_id);
+  if (!user) throw new CustomExceptions('User not found', 404);
+
+  const transactionId = generateTransactionId();
+  const localPhone = convertToLocalFormat(phone_number);
+  const trivaPhone = convertToInternationalFormat(phone_number);
+
+  const requestData = {
+    amount: amountNum,
+    currency: 'TZS',
+    customer_phone: trivaPhone,
+    customer_name: user.phone_number || trivaPhone,
+    external_id: transactionId,
+    callback_url: `${process.env.BASE_URL || 'https://sunbeting.com'}/api/money/trivapesa-webhook`,
+  };
+
+  console.log('📤 TrivaPesa Deposit Request:', JSON.stringify(requestData, null, 2));
+
+  let result;
+  try {
+    const response = await axios.post(
+      `${TRIVAPESA.baseUrl}/api/v1/payments/collections`,
+      requestData,
+      {
+        headers: {
+          'x-api-key': TRIVAPESA.apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        timeout: 30000,
+      }
+    );
+    result = response.data;
+  } catch (error) {
+    console.error('❌ TrivaPesa deposit error:', error.message);
+    let errorMessage = 'Failed to initiate payment';
+    if (error.response?.data) {
+      console.error('TrivaPesa Error:', JSON.stringify(error.response.data, null, 2));
+      const errObj = error.response.data.error;
+      errorMessage =
+        (errObj && (errObj.message || errObj.code)) ||
+        error.response.data.message ||
+        errorMessage;
+    }
+    throw new CustomExceptions(errorMessage, 500);
+  }
+
+  console.log('✅ TrivaPesa Response:', JSON.stringify(result, null, 2));
+
+  if (!result || !result.success || !result.reference) {
+    const errObj = result?.error;
+    throw new CustomExceptions(
+      (errObj && (errObj.message || errObj.code)) || result?.message || 'Failed to initiate payment',
+      500
+    );
+  }
+
+  const trivaReference = result.reference;
+
+  // Keep a PENDING deposit request for history (auto-confirmed on payment).
+  let depositRequest = null;
+  try {
+    depositRequest = await DepositRequest.create({
+      user_id,
+      amount: amountNum,
+      payer_phone: localPhone,
+      status: 'PENDING',
+      note: `TrivaPesa auto payment | ref=${trivaReference} | ext=${transactionId}`,
+    });
+  } catch (err) {
+    console.error('Failed to create deposit request record:', err.message);
+  }
+
+  global.trivapesaTransactions.set(transactionId, {
+    user_id,
+    user_phone: user.phone_number,
+    amount: amountNum,
+    phone: localPhone,
+    status: 'pending',
+    trivapesa_reference: trivaReference,
+    deposit_request_id: depositRequest ? depositRequest.id : null,
+    created_at: new Date().toISOString(),
+  });
+
+  await notifyUser(user.phone_number, {
+    title: 'Deposit Request Sent',
+    message: `Your request to fund TSh ${formatMoney(amountNum)} was received. Check your phone for the prompt to enter your PIN.`,
+    type: 'info',
+    metadata: {
+      type: 'deposit_request',
+      deposit_request_id: depositRequest ? depositRequest.id : null,
+      transaction_id: transactionId,
+      amount: amountNum,
+      status: 'PENDING',
+    },
+  });
+
+  await notifyAllAdmins({
+    title: 'New Deposit',
+    message: `Deposit of TSh ${formatMoney(amountNum)} from ${user.phone_number} — auto-credited once paid.`,
+    type: 'alert',
+    metadata: {
+      type: 'deposit_request',
+      deposit_request_id: depositRequest ? depositRequest.id : null,
+      amount: amountNum,
+      payer_phone: user.phone_number,
+      status: 'PENDING',
+    },
+  });
+
+  return responseBuilder.success({
+    status: 200,
+    message: 'Payment initiated. Check your phone for the mobile money prompt.',
+    data: {
+      gateway: 'trivapesa',
+      transaction_id: transactionId,
+      reference: trivaReference,
+      amount: amountNum,
+      phone: localPhone,
+      status: 'pending',
+    },
+  });
+};
+
+// Verify TrivaPesa webhook signature: header "t=<unix>,v1=<hmac>"
+// HMAC-SHA256 over "<timestamp>.<raw body>" using webhookSecret.
+function verifyTrivaPesaSignature(secret, rawBody, header, tolerance = 300) {
+  if (!secret) return true; // secret haijawekwa - ruhusu (kama DaliPay bila callbackSecret)
+  try {
+    const parts = Object.fromEntries(
+      String(header || '')
+        .split(',')
+        .map((p) => p.split('='))
+        .filter((p) => p.length >= 2)
+    );
+    const t = Number(parts.t);
+    if (!t || !parts.v1) return false;
+    if (Math.abs(Math.floor(Date.now() / 1000) - t) > tolerance) return false;
+    const expected = crypto
+      .createHmac('sha256', secret)
+      .update(`${t}.${rawBody}`)
+      .digest('hex');
+    const a = Buffer.from(expected);
+    const b = Buffer.from(parts.v1);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch (e) {
+    return false;
+  }
+}
+
+// POST /api/money/trivapesa-webhook  (PUBLIC, no auth)
+const trivaPesaWebhook = async (rawBody, signature) => {
+  const bodyStr = typeof rawBody === 'string' ? rawBody : JSON.stringify(rawBody || {});
+  const body = typeof rawBody === 'string' ? JSON.parse(rawBody || '{}') : (rawBody || {});
+  console.log('🔥 TrivaPesa Webhook received:', JSON.stringify(body, null, 2));
+
+  if (!verifyTrivaPesaSignature(TRIVAPESA.webhookSecret, bodyStr, signature)) {
+    console.error('❌ TrivaPesa webhook signature mismatch');
+    return { status: 401, body: { success: false, message: 'Invalid signature' } };
+  }
+
+  const data = body.data || body;
+  const eventType = String(body.event || data.event || '').toLowerCase();
+  const status = String(data.status || '').toLowerCase();
+  const reference = data.reference;
+  const externalId = data.external_id;
+
+  const isSuccess = eventType === 'collection.success' || status === 'success';
+  const isFailed =
+    eventType === 'collection.failed' ||
+    status === 'failed' ||
+    status === 'expired' ||
+    status === 'cancelled';
+
+  let foundTransaction = null;
+  let foundKey = null;
+  for (const [key, value] of global.trivapesaTransactions.entries()) {
+    if (value.status === 'completed') continue;
+    if (
+      (externalId && key === externalId) ||
+      (reference && value.trivapesa_reference === reference)
+    ) {
+      foundTransaction = value;
+      foundKey = key;
+      break;
+    }
+  }
+
+  if (!foundTransaction) {
+    console.log(`TrivaPesa webhook: transaction not found (ref: ${reference || 'none'} | ext: ${externalId || 'none'})`);
+    // Fallback ya DB: server inaweza kuwa imerestart; PENDING DepositRequest
+    // yenye ext=<external_id> au ref=<reference> ina-credit amount iliyothibitishwa.
+    if (isSuccess && (externalId || reference)) {
+      try {
+        const pendingReqs = await DepositRequest.findAll({
+          where: { status: 'PENDING' },
+          order: [['createdAt', 'DESC']],
+        });
+        for (const req of pendingReqs) {
+          const note = req.note || '';
+          if (!note.includes('TrivaPesa')) continue;
+          const matchesExt = externalId && note.includes(`ext=${externalId}`);
+          const matchesRef = reference && note.includes(`ref=${reference}`);
+          if (!matchesExt && !matchesRef) continue;
+
+          const webhookAmount = Number(data.amount) || Number(req.amount);
+          console.log(`✅ TrivaPesa webhook matched DB DepositRequest ${req.id} (user ${req.user_id}) — crediting`);
+          const bonusAmount = webhookAmount >= 150000 ? 10000 : 0;
+          const credResult = await creditBalance({
+            user_id: req.user_id,
+            amount: webhookAmount,
+            bonusAmount,
+            reference: generateReference('DEP'),
+            description:
+              bonusAmount > 0
+                ? `Deposit TZS ${webhookAmount} + bonus TZS ${bonusAmount}`
+                : `Deposit TZS ${webhookAmount}`,
+            depositRequestId: req.id,
+          });
+          const txnId = `TRIVAPESA-DB-${req.id}`;
+          global.trivapesaTransactions.set(txnId, {
+            user_id: req.user_id,
+            user_phone: null,
+            amount: webhookAmount,
+            phone: req.payer_phone || null,
+            status: 'completed',
+            balance_added: true,
+            new_balance: credResult.user.balance,
+            trivapesa_reference: reference || null,
+            deposit_request_id: req.id,
+            completed_at: new Date().toISOString(),
+          });
+          return { status: 200, body: { success: true, message: 'Webhook received', status: 'success' } };
+        }
+      } catch (dbErr) {
+        console.error('TrivaPesa webhook DB fallback error:', dbErr.message);
+      }
+    }
+    return { status: 200, body: { message: 'Transaction not found - stored for later' } };
+  }
+
+  if (foundTransaction.status === 'completed') {
+    return { status: 200, body: { message: 'Already processed' } };
+  }
+
+  if (isFailed) {
+    foundTransaction.status = 'failed';
+    foundTransaction.updated_at = new Date().toISOString();
+    global.trivapesaTransactions.set(foundKey, foundTransaction);
+    return { status: 200, body: { success: true, message: 'Webhook received', status: 'failed' } };
+  }
+
+  if (isSuccess) {
+    try {
+      console.log(`✅ TrivaPesa webhook SUCCESS → crediting user ${foundTransaction.user_id} with ${data.amount || foundTransaction.amount} TZS`);
+      await processSuccessfulTrivaPesa(foundTransaction, foundKey, {
+        amount: data.amount,
+        reference: data.reference,
+        network: data.network,
+      });
+    } catch (error) {
+      console.error('❌ Error processing TrivaPesa webhook balance update:', error);
+      return { status: 500, body: { message: 'Webhook received but credit failed' } };
+    }
+    return { status: 200, body: { success: true, message: 'Webhook received', status: 'success' } };
+  }
+
+  // pending / processing - update status tu, bado hakuna credit.
+  if (status === 'processing') {
+    foundTransaction.status = 'processing';
+    foundTransaction.updated_at = new Date().toISOString();
+    global.trivapesaTransactions.set(foundKey, foundTransaction);
+  }
+  return { status: 200, body: { success: true, message: 'Webhook received', status: status || 'pending' } };
+};
+
+// Poll TrivaPesa transaction status kwa reference. Inarudisha:
+// 'completed' | 'failed' | 'pending'.
+async function pollTrivaPesaStatus(transaction) {
+  if (!transaction.trivapesa_reference) return 'pending';
+  try {
+    const response = await axios.get(
+      `${TRIVAPESA.baseUrl}/api/v1/transactions/${transaction.trivapesa_reference}`,
+      {
+        headers: {
+          'x-api-key': TRIVAPESA.apiKey,
+          Accept: 'application/json',
+        },
+        timeout: 10000,
+      }
+    );
+    const raw = response.data || {};
+    const data = raw.data || raw;
+    const currentStatus = String(data.status || '').toLowerCase();
+
+    if (currentStatus === 'success' || currentStatus === 'successful' || currentStatus === 'completed') {
+      transaction.lastPolledAmount = data.amount;
+      transaction.lastPolledReference = data.reference || transaction.trivapesa_reference;
+      transaction.lastPolledNetwork = data.network;
+      console.log(`[TRIVAPESA] transaction ${transaction.trivapesa_reference} → SUCCESS`);
+      return 'completed';
+    }
+    if (currentStatus === 'failed' || currentStatus === 'expired' || currentStatus === 'cancelled') {
+      return 'failed';
+    }
+    console.log(`[TRIVAPESA] transaction ${transaction.trivapesa_reference} status → ${currentStatus || 'unknown'}`);
+    return 'pending';
+  } catch (e) {
+    console.error(`[TRIVAPESA] status poll error for ${transaction.trivapesa_reference}:`, e.message);
+    return 'pending';
+  }
+}
+
+// GET /api/money/payment/status/:transactionId  (for TrivaPesa-originated deposits)
+const checkTrivaPesaStatus = async ({ user_id, transactionId }) => {
+  const transaction = global.trivapesaTransactions.get(transactionId);
+  if (!transaction) throw new CustomExceptions('Transaction not found', 404);
+  if (transaction.user_id !== user_id) throw new CustomExceptions('Unauthorized', 403);
+
+  if (transaction.status === 'pending') {
+    const status = await pollTrivaPesaStatus(transaction);
+    if (status === 'completed' && transaction.status !== 'completed') {
+      await processSuccessfulTrivaPesa(transaction, transactionId, {
+        amount: transaction.lastPolledAmount,
+        reference: transaction.lastPolledReference,
+        network: transaction.lastPolledNetwork,
+      });
+    } else if (status === 'failed') {
+      transaction.status = 'failed';
+      transaction.updated_at = new Date().toISOString();
+      global.trivapesaTransactions.set(transactionId, transaction);
+    }
+  }
+
+  return responseBuilder.success({
+    status: 200,
+    message: 'Payment status',
+    data: {
+      transaction_id: transactionId,
+      amount: transaction.amount,
+      phone: transaction.phone,
+      status: transaction.status,
+      gateway: 'trivapesa',
+      reference: transaction.trivapesa_reference || null,
+      created_at: transaction.created_at,
+      updated_at: transaction.updated_at,
+      new_balance: transaction.new_balance || null,
+    },
+  });
+};
+
+// ============ TRIVAPESA RECONCILIATION (SERVER-SIDE SAFETY NET) ============
+
+async function hydratePendingTrivaPesaTransactions() {
+  try {
+    const pending = await DepositRequest.findAll({
+      where: { status: 'PENDING' },
+      order: [['createdAt', 'DESC']],
+    });
+    let restored = 0;
+    for (const req of pending) {
+      const note = req.note || '';
+      if (!note.includes('TrivaPesa')) continue;
+
+      const refMatch = note.match(/ref=([^\s|]+)/);
+      const extMatch = note.match(/ext=([^\s|]+)/);
+      const ref = refMatch ? refMatch[1].trim() : null;
+      const ext = extMatch ? extMatch[1].trim() : null;
+      if (!ref && !ext) continue;
+
+      const txnId = `TRIVAPESA-RECOVER-${req.id}`;
+      if (global.trivapesaTransactions.has(txnId)) continue;
+
+      let userPhone = null;
+      try {
+        const u = await userRepository.findById(req.user_id);
+        userPhone = u ? u.phone_number : null;
+      } catch (e) {
+        // endelea na null
+      }
+
+      global.trivapesaTransactions.set(txnId, {
+        user_id: req.user_id,
+        user_phone: userPhone,
+        amount: Number(req.amount) || 0,
+        phone: req.payer_phone || null,
+        status: 'pending',
+        trivapesa_reference: ref,
+        original_external_id: ext,
+        deposit_request_id: req.id,
+        created_at: req.createdAt || new Date().toISOString(),
+        recovered: true,
+      });
+      restored++;
+    }
+    if (restored) console.log(`[TRIVAPESA] rehydrated ${restored} pending deposit(s) from DB`);
+  } catch (e) {
+    console.warn('[TRIVAPESA] hydrate failed:', e.message);
+  }
+}
+
+async function reconcileTrivaPesaPendingTransactions() {
+  const pending = [...global.trivapesaTransactions.entries()].filter(
+    ([, v]) => v.status === 'pending' && v.trivapesa_reference
+  );
+  if (pending.length === 0) return;
+
+  for (const [key, transaction] of pending) {
+    try {
+      const status = await pollTrivaPesaStatus(transaction);
+      if (status === 'completed' && transaction.status !== 'completed') {
+        console.log(`[TRIVAPESA] RECONCILE: crediting ${transaction.amount} TZS for user ${transaction.user_id}`);
+        await processSuccessfulTrivaPesa(transaction, key, {
+          amount: transaction.lastPolledAmount,
+          reference: transaction.lastPolledReference,
+          network: transaction.lastPolledNetwork,
+        });
+      } else if (status === 'failed') {
+        transaction.status = 'failed';
+        transaction.updated_at = new Date().toISOString();
+        global.trivapesaTransactions.set(key, transaction);
+      }
+    } catch (e) {
+      console.error(`[TRIVAPESA] reconcile error for ${key}:`, e.message);
+    }
+  }
+}
+
+function startTrivaPesaReconciliation() {
+  hydratePendingTrivaPesaTransactions();
+
+  cron.schedule('* * * * *', async () => {
+    try {
+      await hydratePendingTrivaPesaTransactions();
+      await reconcileTrivaPesaPendingTransactions();
+    } catch (e) {
+      console.error('[TRIVAPESA] reconciliation cron error:', e.message);
+    }
+  });
+
+  setTimeout(() => {
+    hydratePendingTrivaPesaTransactions().then(() => reconcileTrivaPesaPendingTransactions());
+  }, 8000);
+
+  console.log('[TRIVAPESA] Reconciliation cron started (every minute)');
+}
+
+const runTrivaPesaReconciliation = async () => {
+  await hydratePendingTrivaPesaTransactions();
+  await reconcileTrivaPesaPendingTransactions();
+
+  const tracked = [...global.trivapesaTransactions.values()];
+  const pending = tracked.filter((t) => t.status === 'pending').length;
+  const completed = tracked.filter((t) => t.status === 'completed').length;
+  const failed = tracked.filter((t) => t.status === 'failed').length;
+
+  return responseBuilder.success({
+    status: 200,
+    message: 'TrivaPesa reconciliation completed',
+    data: {
+      tracked: tracked.length,
+      pending,
+      completed,
+      failed,
+      details: tracked.slice(0, 50).map((t) => ({
+        user_id: t.user_id,
+        amount: t.amount,
+        status: t.status,
+        trivapesa_reference: t.trivapesa_reference || null,
+        deposit_request_id: t.deposit_request_id,
+        new_balance: t.new_balance || null,
+      })),
+    },
+  });
+};
+
 // ============ UNIFIED DEPOSIT DISPATCHER ============
 
-// POST /api/money/deposit - routes to the ACTIVE gateway (DaliPay, PalmPesa, Snipe or AnyPay).
+// POST /api/money/deposit - routes to the ACTIVE gateway (DaliPay, PalmPesa, Snipe, AnyPay or TrivaPesa).
 const initiateDeposit = async ({ user_id, amount, phone_number, provider }) => {
   const gateway = getActiveGateway();
   if (gateway === 'dalipay') {
@@ -1846,6 +2396,9 @@ const initiateDeposit = async ({ user_id, amount, phone_number, provider }) => {
   }
   if (gateway === 'snipe') {
     return depositViaSnipe({ user_id, amount, phone_number });
+  }
+  if (gateway === 'trivapesa') {
+    return depositViaTrivaPesa({ user_id, amount, phone_number });
   }
   return depositViaPalmPesa({ user_id, amount, phone_number });
 };
@@ -1863,6 +2416,9 @@ const checkDepositStatus = async ({ user_id, transactionId }) => {
   }
   if (global.anypayTransactions.has(transactionId)) {
     return checkAnyPayStatus({ user_id, transactionId });
+  }
+  if (global.trivapesaTransactions.has(transactionId)) {
+    return checkTrivaPesaStatus({ user_id, transactionId });
   }
   throw new CustomExceptions('Transaction not found', 404);
 };
@@ -2282,6 +2838,15 @@ module.exports = {
   reconcileAnyPayPendingTransactions,
   hydratePendingAnyPayTransactions,
   runAnyPayReconciliation,
+  // TrivaPesa
+  depositViaTrivaPesa,
+  trivaPesaWebhook,
+  checkTrivaPesaStatus,
+  // TrivaPesa safety-net reconciliation (server-side)
+  startTrivaPesaReconciliation,
+  reconcileTrivaPesaPendingTransactions,
+  hydratePendingTrivaPesaTransactions,
+  runTrivaPesaReconciliation,
   // Withdraw
   withdraw,
   getMyWithdrawRequests,
