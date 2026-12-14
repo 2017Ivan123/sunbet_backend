@@ -116,8 +116,14 @@ const formatBetResponse = (bet) => {
     cashout_value = computeCashoutValue(betJson);
   }
 
+  const isLost =
+    String(betJson.result).toUpperCase() === 'LOST' ||
+    String(betJson.status).toUpperCase() === 'LOST';
+
   return {
     ...betJson,
+    // Bet iliyopotea: settled payout ni 0.00 kila wakati (hata kwa records za zamani)
+    payout: isLost ? '0.00' : betJson.payout,
     selections: formattedSelections,
     cashout_value
   };
@@ -233,8 +239,8 @@ const placeBet = async (userId, { stake, selections, placed_via = 'DIRECT', book
     const taxAmount = potentialWin * 0.12;
     const netPayout = (potentialWin - taxAmount) + numericStake;
 
-    // 5. Kata Salio la User
-    const newBalance = currentBalance - numericStake;
+    // 5. Kata Salio la User ndani ya transaction (rollback ikitokea hakuna hasara)
+    const newBalance = parseFloat((currentBalance - numericStake).toFixed(2));
     await userRepository.withdraw(userId, newBalance, transaction);
 
     // 6. Hifadhi Bet

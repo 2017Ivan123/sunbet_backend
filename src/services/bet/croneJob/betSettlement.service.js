@@ -226,10 +226,18 @@ const checkAnySelectionLost = (bet) => {
 
 // ============ MARK BET SETTLED ============
 const markBetSettled = async (bet, result, transaction) => {
-  await bet.update({
+  const updateData = {
     status: 'SETTLED',
     result
-  }, { transaction });
+  };
+
+  // Bet iliyopotea haina malipo yoyote: settled payout = 0.00.
+  // Stake ilishakatwa wakati bet ilipowekwa, hivyo hakuna kiasi kinachorudishwa.
+  if (String(result).toUpperCase() === 'LOST') {
+    updateData.payout = '0.00';
+  }
+
+  await bet.update(updateData, { transaction });
 };
 
 const recalculatePayoutAfterVoid = async (bet, transaction) => {

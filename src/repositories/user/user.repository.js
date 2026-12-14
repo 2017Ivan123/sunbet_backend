@@ -31,11 +31,14 @@ const deposite = async (id, newBalance) => {
 
 
 
-const withdraw = async (id, newBalance) => {
-  const user = await User.findByPk(id);
+const withdraw = async (id, newBalance, transaction = null) => {
+  const user = await User.findByPk(id, {
+    transaction,
+    lock: transaction ? transaction.LOCK.UPDATE : undefined
+  });
   if (!user) return null;
   user.balance = newBalance;
-  await user.save();
+  await user.save({ transaction });
   return user;
 };
 
