@@ -17,6 +17,7 @@ const WithdrawRequest = require('./withdraw/withdrawRequest.model');
 const UserDevice = require('./userDevice/userDevice.model');
 const HeroSlide = require('./heroSlide/heroSlide.model');
 const ApiKey = require('./apiKey/apiKey.model');
+const SystemSetting = require('./systemSetting/systemSetting.model');
 
 // User <-> Bet (One-to-Many)
 User.hasMany(Bet, { foreignKey: 'user_id', as: 'bets' });
@@ -69,7 +70,8 @@ const models = {
   WithdrawRequest,
   UserDevice,
   HeroSlide,
-  ApiKey
+  ApiKey,
+  SystemSetting
 
 };
 
@@ -137,6 +139,7 @@ module.exports = {
   WithdrawRequest,
   UserDevice,
   HeroSlide,
-  ApiKey
+  ApiKey,
+  SystemSetting
 
 };

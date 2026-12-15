@@ -31,6 +31,7 @@ const fcmService = require('./src/services/fcm/fcm.service');
 const moneyService = require('./src/services/money/money.service');
 const matchService = require('./src/services/matche/match.service');
 const heroRoutes = require('./src/routes/hero/hero.routes');
+const systemSettingRoutes = require('./src/routes/settings/systemSetting.routes');
 const { verifyAccessToken } = require('./src/utils/jwt');
 
 const app = express();
@@ -164,6 +165,7 @@ app.use('/api/admin', adminDepositRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/deposit', depositRoutes);
 app.use('/api/hero', heroRoutes);
+app.use('/api/settings', systemSettingRoutes);
 
 /* =========================
    GLOBAL ERROR HANDLER (MWISHO)

@@ -16,6 +16,7 @@
 const { sequelize, User, Transaction, DepositRequest, WithdrawRequest } = require('../../models');
 const userRepository = require('../../repositories/user/user.repository');
 const notificationService = require('../notification/notification.service');
+const { assertMinimumDeposit } = require('../settings/systemSetting.service');
 const CustomExceptions = require('../../middleware/CustomExceptions');
 const responseBuilder = require('../../utils/response.builder');
 const {
@@ -381,9 +382,10 @@ async function processSuccessfulPayment(transaction, transactionKey, paymentData
 // POST /api/money/deposit/palmpesa
 const depositViaPalmPesa = async ({ user_id, amount, phone_number }) => {
   const amountNum = Number(amount);
-  if (!amountNum || amountNum < 500) {
-    throw new CustomExceptions('Amount must be at least 500 TZS', 400);
+  if (!amountNum || amountNum <= 0) {
+    throw new CustomExceptions('Amount is required and must be greater than 0', 400);
   }
+  await assertMinimumDeposit(amountNum);
   if (!phone_number) {
     throw new CustomExceptions('Phone number is required', 400);
   }
@@ -556,9 +558,10 @@ async function processSuccessfulSnipe(transaction, transactionKey, paymentData) 
 
 const depositViaSnipe = async ({ user_id, amount, phone_number }) => {
   const amountNum = Number(amount);
-  if (!amountNum || amountNum < 500) {
-    throw new CustomExceptions('Amount must be at least 500 TZS', 400);
+  if (!amountNum || amountNum <= 0) {
+    throw new CustomExceptions('Amount is required and must be greater than 0', 400);
   }
+  await assertMinimumDeposit(amountNum);
   if (!phone_number) {
     throw new CustomExceptions('Phone number is required', 400);
   }
@@ -741,9 +744,10 @@ async function processSuccessfulAnyPay(transaction, transactionKey, paymentData)
 // POST /api/money/deposit/anypay - initiate an AnyPay wallet pull payment.
 const depositViaAnyPay = async ({ user_id, amount, phone_number }) => {
   const amountNum = Number(amount);
-  if (!amountNum || amountNum < 500) {
-    throw new CustomExceptions('Amount must be at least 500 TZS', 400);
+  if (!amountNum || amountNum <= 0) {
+    throw new CustomExceptions('Amount is required and must be greater than 0', 400);
   }
+  await assertMinimumDeposit(amountNum);
   if (!phone_number) {
     throw new CustomExceptions('Phone number is required', 400);
   }
@@ -1386,9 +1390,10 @@ async function processSuccessfulDalipay(transaction, transactionKey, paymentData
 // POST /api/money/deposit/dalipay - initiate a DaliPay collection (USSD push).
 const depositViaDalipay = async ({ user_id, amount, phone_number, provider }) => {
   const amountNum = Number(amount);
-  if (!amountNum || amountNum < 500) {
-    throw new CustomExceptions('Amount must be at least 500 TZS', 400);
+  if (!amountNum || amountNum <= 0) {
+    throw new CustomExceptions('Amount is required and must be greater than 0', 400);
   }
+  await assertMinimumDeposit(amountNum);
   if (!phone_number) {
     throw new CustomExceptions('Phone number is required', 400);
   }
@@ -1893,9 +1898,10 @@ async function processSuccessfulTrivaPesa(transaction, transactionKey, paymentDa
 // POST /api/money/deposit - initiate a TrivaPesa collection (USSD push).
 const depositViaTrivaPesa = async ({ user_id, amount, phone_number }) => {
   const amountNum = Number(amount);
-  if (!amountNum || amountNum < 500) {
-    throw new CustomExceptions('Amount must be at least 500 TZS', 400);
+  if (!amountNum || amountNum <= 0) {
+    throw new CustomExceptions('Amount is required and must be greater than 0', 400);
   }
+  await assertMinimumDeposit(amountNum);
   if (!phone_number) {
     throw new CustomExceptions('Phone number is required', 400);
   }

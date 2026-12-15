@@ -1,7 +1,7 @@
 // config/paymentGateway.config.js
 // Central place for all payment provider keys + the ACTIVE deposit gateway.
 // Admin anaweza kubadilisha gateway (DaliPay <-> PalmPesa <-> Snipe <-> AnyPay <-> TrivaPesa) bila kuandika upya code.
-// Server inapowaka upya, gateway hurudi kwenye DEFAULT_GATEWAY (dalipay).
+// Server inapowaka upya, gateway hurudi kwenye DEFAULT_GATEWAY (trivapesa).
 // API keys zimehifadhiwa kwenye DATABASE (table 'api_keys') na ku-seed kutoka
 // defaults hapa mara ya kwanza server inapoanza. Uki-zibadilisha via admin,
 // zinahifadhiwa kwenye DB na kutumika mara moja (bila restart).
@@ -10,6 +10,12 @@ const path = require('path');
 const apiKeyRepository = require('../repositories/apiKey/apiKey.repository');
 
 const PROVIDERS = {
+  trivapesa: {
+    name: 'TrivaPesa',
+    apiKey: '',
+    webhookSecret: '',
+    baseUrl: 'https://api.trivapesa.com',
+  },
   dalipay: {
     name: 'DaliPay',
     publicKey: 'gw_pk_production_tX9biqj9dRpXZmtXSBz4V3nT36R1_nsW',
@@ -33,12 +39,6 @@ const PROVIDERS = {
     apiKey: 'wq_live_WshYJtAxHJralYNMyYPz_-TV6Q49Jj-urIJll5GKNDE',
     baseUrl: 'https://anypaytanzania.com',
   },
-  trivapesa: {
-    name: 'TrivaPesa',
-    apiKey: '',
-    webhookSecret: '',
-    baseUrl: 'https://api.trivapesa.com',
-  },
 };
 
 // Fields zinazoweza kuhaririwa (kuhifadhiwa DB) kwa kila provider.
@@ -50,7 +50,7 @@ const CREDENTIAL_FIELDS = {
   trivapesa: ['apiKey', 'webhookSecret', 'baseUrl'],
 };
 
-const DEFAULT_GATEWAY = 'dalipay';
+const DEFAULT_GATEWAY = 'trivapesa';
 const SETTINGS_PATH = path.join(__dirname, 'paymentGateway.settings.json');
 
 function readSettings() {

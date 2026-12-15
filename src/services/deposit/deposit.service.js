@@ -1,6 +1,7 @@
 const { sequelize, DepositRequest, DepositRecipient, User, Transaction } = require('../../models');
 const userRepository = require('../../repositories/user/user.repository');
 const notificationService = require('../notification/notification.service');
+const { assertMinimumDeposit } = require('../settings/systemSetting.service');
 const CustomExceptions = require('../../middleware/CustomExceptions');
 const responseBuilder = require('../../utils/response.builder');
 
@@ -72,6 +73,7 @@ const requestDeposit = async ({ user_id, amount, payer_phone = null }) => {
   if (!amountNum || amountNum <= 0) {
     throw new CustomExceptions('Amount is required and must be greater than 0', 400);
   }
+  await assertMinimumDeposit(amountNum);
 
   const user = await userRepository.findById(user_id);
   if (!user) {
