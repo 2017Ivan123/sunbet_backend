@@ -227,8 +227,28 @@ async function creditBalance({ user_id, amount, bonusAmount = 0, reference, desc
   let creditedUser;
   let depositRequest;
   await sequelize.transaction(async (t) => {
+    if (!depositRequestId) {
+      throw new CustomExceptions('Deposit request is required to credit a payment', 409);
+    }
+
+    depositRequest = await DepositRequest.findByPk(depositRequestId, {
+      transaction: t,
+      lock: t.LOCK.UPDATE,
+    });
+    if (!depositRequest) {
+      throw new CustomExceptions('Deposit request not found', 404);
+    }
+    if (depositRequest.user_id !== user_id) {
+      throw new CustomExceptions('Deposit request does not belong to this user', 403);
+    }
+
     const user = await User.findByPk(user_id, { transaction: t, lock: t.LOCK.UPDATE });
     if (!user) throw new CustomExceptions('User not found', 404);
+
+    if (depositRequest.status === 'CONFIRMED') {
+      creditedUser = user;
+      return;
+    }
 
     const balanceBefore = Number(user.balance);
     const total = parseFloat((Number(amount) + Number(bonusAmount)).toFixed(2));
@@ -250,29 +270,9 @@ async function creditBalance({ user_id, amount, bonusAmount = 0, reference, desc
       { transaction: t }
     );
 
-    if (depositRequestId) {
-      // Auto-confirm the request created when the deposit was initiated.
-      const existing = await DepositRequest.findByPk(depositRequestId, { transaction: t, lock: t.LOCK.UPDATE });
-      if (existing) {
-        existing.status = 'CONFIRMED';
-        existing.confirmed_at = new Date();
-        await existing.save({ transaction: t });
-        depositRequest = existing;
-      }
-    }
-
-    // Fallback: keep a history row in deposit_requests (auto-confirmed).
-    if (!depositRequest) {
-      depositRequest = await DepositRequest.create(
-        {
-          user_id,
-          amount,
-          status: 'CONFIRMED',
-          confirmed_at: new Date(),
-        },
-        { transaction: t }
-      );
-    }
+    depositRequest.status = 'CONFIRMED';
+    depositRequest.confirmed_at = new Date();
+    await depositRequest.save({ transaction: t });
 
     creditedUser = user;
   });
