@@ -164,4 +164,4 @@ cat ~/.ssh/suntest_frontend_key
 
 # Copy yote - inaanza na "-----BEGIN OPENSSH PRIVATE KEY-----"
 
-
+cat ~/.ssh/gallbet_frontend_key

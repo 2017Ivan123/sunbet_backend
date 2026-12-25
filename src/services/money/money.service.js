@@ -160,6 +160,15 @@ function formatPhoneForSnipe(phone) {
 
 // ============ HELPERS ============
 
+// Public base URL ya backend kwa webhooks. Production domain ni https://sunbett.com;
+// (zamani kulikuwa na default isiyo sahihi 'https://sunbeting.com' ambayo ilifanya
+// webhooks za AnyPay/PalmPesa/Snipe zisiwafikie server.)
+function getPublicBaseUrl() {
+  const configured = String(process.env.BASE_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  return 'https://sunbett.com';
+}
+
 const generateTransactionId = () =>
   `TXN${Date.now()}${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
@@ -405,7 +414,7 @@ const depositViaPalmPesa = async ({ user_id, amount, phone_number }) => {
     transaction_id: transactionId,
     address: payer.address,
     postcode: payer.postcode,
-    callback_url: `${process.env.BASE_URL || 'https://sunbeting.com'}/api/money/palmpesa-webhook`,
+    callback_url: `${getPublicBaseUrl()}/api/money/palmpesa-webhook`,
   };
 
   console.log('📤 PalmPesa Deposit Request:', JSON.stringify(requestData, null, 2));
@@ -578,7 +587,7 @@ const depositViaSnipe = async ({ user_id, amount, phone_number }) => {
     details: { amount: amountNum, currency: 'TZS' },
     phone_number: snipePhone,
     customer,
-    webhook_url: `${process.env.BASE_URL || 'https://sunbeting.com'}/api/snippe-webhook`,
+    webhook_url: `${getPublicBaseUrl()}/api/snippe-webhook`,
     metadata: {
       user_id,
       transaction_id: transactionId,
@@ -770,7 +779,7 @@ const depositViaAnyPay = async ({ user_id, amount, phone_number }) => {
     order_id: orderId,
     phone: anypayPhone,
     amount: amountNum,
-    webhook_url: `${process.env.BASE_URL || 'https://sunbeting.com'}/api/money/anypay-webhook`,
+    webhook_url: `${getPublicBaseUrl()}/api/money/anypay-webhook`,
     webhook_version: 2,
   };
 
@@ -897,21 +906,41 @@ const anyPayWebhook = async (body) => {
     body.orderReference,
     body.order_id,
     inner.reference,
+    inner.selcom_reference,
     inner.transid,
     inner.transactionId,
+    inner.payment_reference,
+    inner.selcom_transid,
+    body.payment_reference,
   ].filter(Boolean);
 
-  const paymentStatus = String(inner.status || body.status || '').toUpperCase();
-  const code = String(inner.code || body.code || '').toUpperCase();
+  const webhookAmount =
+    Number(inner.amount ?? inner.selcom_amount ?? inner.payment_amount ?? body.amount) || 0;
+
+  const paymentStatus = String(
+    inner.status || inner.payment_status || inner.selcom_payment_status ||
+    body.status || body.payment_status || ''
+  ).toUpperCase();
+  const code = String(inner.code || body.code || inner.resultcode || body.resultcode || '').toUpperCase();
   const isCompleted =
     paymentStatus === 'COMPLETED' ||
     paymentStatus === 'SUCCESS' ||
+    paymentStatus === 'SUCCESSFUL' ||
     code === '00' ||
-    paymentStatus === '00';
+    code === '000' ||
+    paymentStatus === '00' ||
+    paymentStatus === '000';
+  const isFailed =
+    paymentStatus === 'FAILED' ||
+    paymentStatus === 'CANCELLED' ||
+    paymentStatus === 'CANCELED' ||
+    paymentStatus === 'EXPIRED' ||
+    paymentStatus === 'REJECTED';
 
-  if (!isCompleted && paymentStatus && paymentStatus !== 'FAILED') {
+  // Usi-credit kabla ya status kuthibitika COMPLETED/SUCCESS.
+  if (!isCompleted && !isFailed) {
     console.log(`ℹ️ AnyPay webhook status si completed (${paymentStatus || 'unknown'}) - tunaacha bila credit.`);
-    return { status: 200, body: { message: 'Webhook received', status: paymentStatus || 'unknown' } };
+    return { status: 200, body: { message: 'Webhook received', status: paymentStatus || 'pending' } };
   }
 
   // 1) Match kwa reference (order_id / transactionId).
@@ -935,14 +964,15 @@ const anyPayWebhook = async (body) => {
   }
 
   // 2) Fallback: match kwa namba ya simu (msisdn) + kiasi.
-  if (!foundTransaction && inner.msisdn) {
-    const webhookPhoneInt = String(inner.msisdn).replace(/\D/g, '').replace(/^255/, '0');
-    const webhookAmount = Number(inner.amount);
+  const webhookPhone = String(inner.msisdn || inner.phone || inner.customer_phone || body.msisdn || body.phone || '')
+    .replace(/\D/g, '')
+    .replace(/^255/, '0');
+  if (!foundTransaction && webhookPhone) {
     for (const [key, value] of global.anypayTransactions.entries()) {
       if (value.status === 'completed') continue;
       const storedPhone = String(value.phone || '').replace(/\D/g, '').replace(/^255/, '0');
       const amountOk = !webhookAmount || Number(value.amount) === webhookAmount;
-      if (storedPhone && storedPhone === webhookPhoneInt && amountOk) {
+      if (storedPhone && storedPhone === webhookPhone && amountOk) {
         foundTransaction = value;
         foundKey = key;
         break;
@@ -951,54 +981,70 @@ const anyPayWebhook = async (body) => {
   }
 
   if (!foundTransaction) {
-    console.log(`AnyPay webhook: transaction not found in memory (refs: ${orderRefs.join(', ') || 'none'} | msisdn: ${inner.msisdn || 'none'})`);
+    console.log(`AnyPay webhook: transaction not found in memory (refs: ${orderRefs.join(', ') || 'none'} | msisdn: ${webhookPhone || 'none'})`);
     // Fallback ya mwisho: inajaribu kwenye DB - DepositRequest za PENDING za
-    // AnyPay zinalinganishwa kwa namba ya simu + kiasi. Hii ina-cover hali
-    // ambapo server ime-restart na transaction in-memory imepotea.
+    // AnyPay zinalinganishwa kwa order_id iliyohifadhiwa kwenye note, au kwa
+    // namba ya simu + kiasi. Hii ina-cover hali ambapo server ime-restart na
+    // transaction in-memory imepotea.
     if (isCompleted) {
       try {
-        const webhookPhoneInt = String(inner.msisdn || inner.phone || '').replace(/\D/g, '').replace(/^255/, '0');
-        const webhookAmount = Number(inner.amount);
-        if (webhookPhoneInt && webhookAmount > 0) {
-          const pendingReqs = await DepositRequest.findAll({
-            where: { status: 'PENDING' },
-            order: [['createdAt', 'DESC']],
-          });
+        const pendingReqs = await DepositRequest.findAll({
+          where: { status: 'PENDING' },
+          order: [['createdAt', 'DESC']],
+        });
+        let matchedReq = null;
+        // 1) Linganisha order=... kwenye note na refs yoyote ya webhook.
+        for (const req of pendingReqs) {
+          const note = req.note || '';
+          if (!note.includes('AnyPay')) continue;
+          const orderMatch = note.match(/order=([^\s|]+)/);
+          const noteOrder = orderMatch ? orderMatch[1].trim() : null;
+          if (noteOrder && orderRefs.includes(noteOrder)) {
+            matchedReq = req;
+            break;
+          }
+        }
+        // 2) Linganisha simu + kiasi.
+        if (!matchedReq && webhookPhone && webhookAmount > 0) {
           for (const req of pendingReqs) {
             const note = req.note || '';
             if (!note.includes('AnyPay')) continue;
             const reqPhone = String(req.payer_phone || '').replace(/\D/g, '').replace(/^255/, '0');
-            if (reqPhone === webhookPhoneInt && Number(req.amount) === webhookAmount) {
-              console.log(`✅ AnyPay webhook matched DB DepositRequest ${req.id} (user ${req.user_id}) — crediting`);
-              const bonusAmount = webhookAmount >= 150000 ? 10000 : 0;
-              const result = await creditBalance({
-                user_id: req.user_id,
-                amount: webhookAmount,
-                bonusAmount,
-                reference: generateReference('DEP'),
-                description: bonusAmount > 0
-                  ? `Deposit TZS ${webhookAmount} + bonus TZS ${bonusAmount}`
-                  : `Deposit TZS ${webhookAmount}`,
-                depositRequestId: req.id,
-              });
-              // Re-add kwenye memory map kwa history ya status checks.
-              const txnId = `ANYPAY-DB-${req.id}`;
-              global.anypayTransactions.set(txnId, {
-                user_id: req.user_id,
-                user_phone: null,
-                amount: webhookAmount,
-                phone: req.payer_phone || null,
-                status: 'completed',
-                balance_added: true,
-                new_balance: result.user.balance,
-                deposit_request_id: req.id,
-                completed_at: new Date().toISOString(),
-              });
-              foundTransaction = null; // tayari kumekuwa credit, usijaribu tena.
-              foundKey = txnId;
-              return { status: 200, body: { message: 'Webhook received', status: 'success' } };
+            if (reqPhone === webhookPhone && Number(req.amount) === webhookAmount) {
+              matchedReq = req;
+              break;
             }
           }
+        }
+        if (matchedReq) {
+          const req = matchedReq;
+          const creditAmount = webhookAmount || Number(req.amount);
+          console.log(`✅ AnyPay webhook matched DB DepositRequest ${req.id} (user ${req.user_id}) — crediting`);
+          const bonusAmount = creditAmount >= 150000 ? 10000 : 0;
+          const result = await creditBalance({
+            user_id: req.user_id,
+            amount: creditAmount,
+            bonusAmount,
+            reference: generateReference('DEP'),
+            description: bonusAmount > 0
+              ? `Deposit TZS ${creditAmount} + bonus TZS ${bonusAmount}`
+              : `Deposit TZS ${creditAmount}`,
+            depositRequestId: req.id,
+          });
+          // Re-add kwenye memory map kwa history ya status checks.
+          const txnId = `ANYPAY-DB-${req.id}`;
+          global.anypayTransactions.set(txnId, {
+            user_id: req.user_id,
+            user_phone: null,
+            amount: creditAmount,
+            phone: req.payer_phone || null,
+            status: 'completed',
+            balance_added: true,
+            new_balance: result.user.balance,
+            deposit_request_id: req.id,
+            completed_at: new Date().toISOString(),
+          });
+          return { status: 200, body: { message: 'Webhook received', status: 'success' } };
         }
       } catch (dbErr) {
         console.error('AnyPay webhook DB fallback error:', dbErr.message);
@@ -1011,7 +1057,7 @@ const anyPayWebhook = async (body) => {
     return { status: 200, body: { message: 'Already processed' } };
   }
 
-  if (paymentStatus === 'FAILED') {
+  if (isFailed) {
     foundTransaction.status = 'failed';
     foundTransaction.updated_at = new Date().toISOString();
     global.anypayTransactions.set(foundKey, foundTransaction);
@@ -1020,11 +1066,12 @@ const anyPayWebhook = async (body) => {
 
   // Webhook imethibitisha COMPLETED -> credit balance ya user.
   try {
-    console.log(`✅ AnyPay webhook COMPLETED → crediting user ${foundTransaction.user_id} with ${inner.amount || foundTransaction.amount} TZS`);
+    const creditAmount = webhookAmount || foundTransaction.amount;
+    console.log(`✅ AnyPay webhook COMPLETED → crediting user ${foundTransaction.user_id} with ${creditAmount} TZS`);
     await processSuccessfulAnyPay(foundTransaction, foundKey, {
-      amount: inner.amount,
-      transactionId: inner.transactionId || inner.transid,
-      channel: inner.paymentChannel || inner.channel,
+      amount: creditAmount,
+      transactionId: inner.transactionId || inner.transid || inner.selcom_transid,
+      channel: inner.paymentChannel || inner.channel || inner.selcom_channel,
     });
   } catch (error) {
     // Tukiweza, basi tutegemee reconciliation cron ku-implement credit baadaye.
@@ -1054,17 +1101,50 @@ async function pollAnyPayOrderStatus(transaction) {
         }
       );
       const raw = response.data || {};
-      const data = raw.data || raw;
-      const currentStatus = String(data.anypay_payment_status || '').toUpperCase();
+      // AnyPay docs: { success, data: { selcom_payment_status, selcom_amount,
+      // selcom_transid, selcom_channel, ... } }. Matoleo mengine hutumia
+      // anypay_* / payment_status / status - tunasoma yote.
+      let data = raw.data || raw;
+      if (Array.isArray(data)) data = data[0] || {};
+      let currentStatus = String(
+        data.selcom_payment_status ||
+        data.anypay_payment_status ||
+        data.payment_status ||
+        ''
+      ).toUpperCase();
+      // Generic `status` field hutumika pia kwa "API call succeeded" - tunaichukua
+      // tu kama ni moja ya status halisi za malipo.
+      if (!currentStatus && data.status) {
+        const generic = String(data.status).toUpperCase();
+        if (['COMPLETED', 'FAILED', 'PENDING', 'PROCESSING', 'CANCELLED', 'CANCELED', 'EXPIRED', 'REJECTED'].includes(generic)) {
+          currentStatus = generic;
+        }
+      }
 
-      if (currentStatus === 'COMPLETED') {
-        transaction.lastPolledAmount = data.anypay_amount;
-        transaction.lastPolledTransId = data.anypay_transid;
-        transaction.lastPolledChannel = data.anypay_channel;
-        console.log(`[ANYPAY] order ${id} → COMPLETED`);
+      if (
+        currentStatus === 'COMPLETED' ||
+        currentStatus === 'SUCCESS' ||
+        currentStatus === 'SUCCESSFUL'
+      ) {
+        transaction.lastPolledAmount =
+          data.selcom_amount ?? data.anypay_amount ?? data.amount ?? data.payment_amount;
+        transaction.lastPolledTransId =
+          data.selcom_transid || data.anypay_transid || data.transid || data.transactionId || null;
+        transaction.lastPolledChannel =
+          data.selcom_channel || data.anypay_channel || data.channel || null;
+        transaction.lastPolledReference = data.selcom_reference || data.reference || null;
+        console.log(`[ANYPAY] order ${id} → ${currentStatus}`);
         return 'completed';
       }
-      if (currentStatus === 'FAILED') return 'failed';
+      if (
+        currentStatus === 'FAILED' ||
+        currentStatus === 'CANCELLED' ||
+        currentStatus === 'CANCELED' ||
+        currentStatus === 'EXPIRED' ||
+        currentStatus === 'REJECTED'
+      ) {
+        return 'failed';
+      }
       console.log(`[ANYPAY] order ${id} status poll → ${currentStatus || 'NO STATUS'}: ${JSON.stringify(raw).substring(0, 400)}`);
       // Ikiwa API ilirudisha data (order imetambulika) usihangaike na id nyingine.
       if (data && Object.keys(data).length > 0) return 'pending';
@@ -1926,7 +2006,7 @@ const depositViaTrivaPesa = async ({ user_id, amount, phone_number }) => {
     customer_phone: trivaPhone,
     customer_name: user.phone_number || trivaPhone,
     external_id: transactionId,
-    callback_url: `${process.env.BASE_URL || 'https://sunbeting.com'}/api/money/trivapesa-webhook`,
+    callback_url: `${getPublicBaseUrl()}/api/money/trivapesa-webhook`,
   };
 
   console.log('📤 TrivaPesa Deposit Request:', JSON.stringify(requestData, null, 2));
