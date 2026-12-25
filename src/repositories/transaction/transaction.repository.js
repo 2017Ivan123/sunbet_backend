@@ -1,5 +1,6 @@
 // repositories/transaction/transaction.repository.js
 const Transaction = require('../../models/transaction/transaction.model');
+const DepositRequest = require('../../models/deposit/depositRequest.model');
 const User = require('../../models/user/user.model');
 const { Op } = require('sequelize');
 
@@ -63,8 +64,61 @@ const findDepositById = async (id, transaction = null) => {
       as: 'user',
       attributes: ['id', 'phone_number', 'role', 'status', 'balance']
     }],
-    transaction
+    transaction,
+    // Lock the deposit row when called inside a DB transaction so two
+    // concurrent confirm requests cannot credit the same customer twice.
+    lock: transaction ? transaction.LOCK.UPDATE : undefined
   });
+};
+
+const roundMoney = (value) => parseFloat(Number(value || 0).toFixed(2));
+
+// Customer deposits za gateway/auto zinaingia kwenye tables mbili:
+//   1) deposit_requests -> kiasi halisi alichotuma mteja (principal)
+//   2) transactions     -> wallet ledger (principal + bonus, na inaweza kuwa
+//                          na duplicate rows kutoka webhook/retry za zamani)
+// Kwa hiyo tusisum `transactions` moja kwa moja kwenye stats za deposits,
+// vinginevyo bonus/duplicates zinaonekana kama deposits za ziada (x2).
+// Tunatumia deposit_requests (confirmed) kama source moja kwa customer deposits,
+// kisha tunaongeza manual/admin deposits ambazo hazina deposit_request.
+const AUTO_DEPOSIT_DESCRIPTION_PREFIXES = ['Auto deposit', 'Deposit TZS '];
+
+const buildManualDepositWhere = (dateWhere = {}) => ({
+  type: 'DEPOSIT',
+  status: 'SUCCESS',
+  ...dateWhere,
+  [Op.or]: [
+    { description: { [Op.is]: null } },
+    {
+      [Op.and]: AUTO_DEPOSIT_DESCRIPTION_PREFIXES.map((prefix) => ({
+        description: { [Op.notLike]: `${prefix}%` }
+      }))
+    }
+  ]
+});
+
+const getActualDepositsSum = async ({ dayStart = null, dayEnd = null } = {}) => {
+  const hasRange = Boolean(dayStart || dayEnd);
+  const range = {};
+  if (dayStart) range[Op.gte] = dayStart;
+  if (dayEnd) range[Op.lt] = dayEnd;
+
+  const requestWhere = { status: 'CONFIRMED' };
+  const txnDateWhere = {};
+  if (hasRange) {
+    requestWhere[Op.or] = [
+      { confirmed_at: range },
+      { confirmed_at: { [Op.is]: null }, createdAt: range }
+    ];
+    txnDateWhere.createdAt = range;
+  }
+
+  const [autoDeposits, manualDeposits] = await Promise.all([
+    DepositRequest.sum('amount', { where: requestWhere }),
+    Transaction.sum('amount', { where: buildManualDepositWhere(txnDateWhere) })
+  ]);
+
+  return roundMoney(Number(autoDeposits || 0) + Number(manualDeposits || 0));
 };
 
 const getDepositStats = async () => {
@@ -72,27 +126,33 @@ const getDepositStats = async () => {
     Transaction.count({ where: { type: 'DEPOSIT', status: 'SUCCESS' } }),
     Transaction.count({ where: { type: 'DEPOSIT', status: 'PENDING' } }),
     Transaction.count({ where: { type: 'DEPOSIT', status: 'FAILED' } }),
-    Transaction.sum('amount', { where: { type: 'DEPOSIT', status: 'SUCCESS' } })
+    getActualDepositsSum()
   ]);
-  return { completed, pending, failed, total: total || 0 };
+  return { completed, pending, failed, total };
 };
 
 // Dashboard: deposits/withdrawals ya leo + pending deposits
 const getTransactionStats = async (dayStart) => {
-  const whereToday = dayStart ? { createdAt: { [Op.gte]: dayStart } } : {};
+  let dayEnd = null;
+  if (dayStart) {
+    dayEnd = new Date(dayStart.getTime());
+    dayEnd.setDate(dayEnd.getDate() + 1);
+  }
+
+  const whereToday = dayStart ? { createdAt: { [Op.gte]: dayStart, [Op.lt]: dayEnd } } : {};
 
   const [depositsToday, withdrawalsToday, pendingDeposits, totalDeposited] = await Promise.all([
-    Transaction.sum('amount', { where: { type: 'DEPOSIT', status: 'SUCCESS', ...whereToday } }),
+    getActualDepositsSum({ dayStart, dayEnd }),
     Transaction.sum('amount', { where: { type: 'WITHDRAWAL', status: 'SUCCESS', ...whereToday } }),
     Transaction.count({ where: { type: 'DEPOSIT', status: 'PENDING' } }),
-    Transaction.sum('amount', { where: { type: 'DEPOSIT', status: 'SUCCESS' } })
+    getActualDepositsSum()
   ]);
 
   return {
-    depositsToday: depositsToday || 0,
-    withdrawalsToday: withdrawalsToday || 0,
+    depositsToday,
+    withdrawalsToday: roundMoney(withdrawalsToday),
     pendingDeposits: pendingDeposits || 0,
-    totalDeposited: totalDeposited || 0
+    totalDeposited
   };
 };
 
